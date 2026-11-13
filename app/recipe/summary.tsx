@@ -67,6 +67,8 @@ import {
   MAX_REMOVALS,
   type RecipeDraft,
 } from '@/domain/recipe/recipeDraft';
+import { buildStepRewriteRequest, toAppliedChangesPayload } from '@/domain/recipe/stepRewrite';
+import { rewriteSteps } from '@/lib/recipeRewriteApi';
 import { useErrorModal } from '@/context/ErrorModalContext';
 import { useHandleError } from '@/hooks/useHandleError';
 import { useSuccessModal } from '@/context/SuccessModalContext';
@@ -482,6 +484,35 @@ export default function RecipeSummaryScreen() {
     () => flattenIngredientGroups(scaledIngredientGroups),
     [scaledIngredientGroups],
   );
+
+  /**
+   * The one path every action (Cook, Save, Update in Mise, Save changes) uses to get final steps.
+   * Ingredient swaps/removals go to the LLM, rebuilt from a base that matches the changes sent
+   * (see domain/recipe/stepRewrite.ts). Scale-only returns the current steps unchanged — instant.
+   */
+  const getFinalSteps = async (): Promise<{
+    instructions: NonNullable<ParsedRecipe['instructions']>;
+    newTitle: string | null;
+  }> => {
+    const current = recipe?.instructions || [];
+    if (!recipe) return { instructions: current, newTitle: null };
+    const request = buildStepRewriteRequest({
+      entryPoint,
+      recipe,
+      originalRecipe,
+      persistedChanges,
+      currentUnsavedChanges,
+      selectedScaleFactor,
+      scaledIngredients,
+      skipTitleUpdate: !!params.titleOverride,
+    });
+    if (!request) return { instructions: current, newTitle: null };
+    const result = await rewriteSteps(request);
+    return {
+      instructions: result.instructions as NonNullable<ParsedRecipe['instructions']>,
+      newTitle: result.newTitle,
+    };
+  };
 
   // ✅ FIX: Function to fetch canonical recipe by ID
   const fetchCanonicalById = useCallback(async (id: number) => {
@@ -1261,242 +1292,6 @@ export default function RecipeSummaryScreen() {
     }
   };
 
-  const navigateToMise = React.useCallback(async () => {
-    // All cooking now goes through mise - no more steps routing
-
-    // Regular flow for new/saved recipes
-    const removalCount = [...persistedChanges, ...currentUnsavedChanges].filter((c) => !c.to).length;
-    if (removalCount > 2) {
-      handleError('Limit Reached', 'You can only remove up to 2 ingredients per recipe.');
-      return;
-    }
-
-    if (!recipe || !scaledIngredients) {
-      console.error('Cannot navigate, essential data is missing.');
-      return;
-    }
-
-    let finalInstructions = recipe.instructions || [];
-    let newTitle: string | null = null; // Capture new title from LLM if suggested
-    const needsSubstitution = currentUnsavedChanges.length > 0;
-    // Only ingredient swaps go to the LLM. Scale-only is local: ingredients/yield are scaled
-    // below and steps are kept as-is, so Cook is instant.
-    const needsScaling = needsSubstitution && selectedScaleFactor !== 1;
-
-    // --- Unified Instruction Modification (handles both substitutions and scaling) ---
-    if (needsSubstitution || needsScaling) {
-      setIsRewriting(true);
-      try {
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-        
-        // Flatten all ingredients from ingredient groups for scaling
-        const allIngredients: StructuredIngredient[] = [];
-        if (recipe.ingredientGroups) {
-          recipe.ingredientGroups.forEach(group => {
-            if (group.ingredients && Array.isArray(group.ingredients)) {
-              allIngredients.push(...group.ingredients);
-            }
-          });
-        }
-
-        const response = await fetch(`${backendUrl}/api/recipes/modify-instructions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalInstructions: recipe.instructions || [],
-            substitutions: currentUnsavedChanges.map((change) => ({
-              from: change.from,
-              to: change.to ? change.to.name : null,
-            })),
-            originalIngredients: allIngredients,
-            scaledIngredients: scaledIngredients || [],
-            scalingFactor: selectedScaleFactor,
-            skipTitleUpdate: !!params.titleOverride, // Skip title suggestions if title override exists
-          }),
-        });
-        
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `Modification failed (Status: ${response.status})`);
-        if (!result.modifiedInstructions) throw new Error('Invalid format for modified instructions.');
-        
-        finalInstructions = result.modifiedInstructions;
-        
-        // Capture new title if suggested by LLM
-        if (result.newTitle && result.newTitle.trim() !== '') {
-          newTitle = result.newTitle;
-        }
-        
-      } catch (modificationError: any) {
-        handleError('Update Failed', modificationError);
-        return; // Stop navigation on failure
-      } finally {
-        setIsRewriting(false);
-      }
-    }
-
-    // --- 3. Save Prepared Recipe to Mise Table ---
-    // Use the selected scale factor directly (now always relative to original)
-
-    const finalRecipeData = {
-      // Pass the ORIGINAL recipe data with all metadata intact
-      ...recipe,
-      // Update the yield text and instructions for the prepared version
-                recipeYield: getScaledYieldText(originalRecipe?.recipeYield || recipe?.recipeYield, selectedScaleFactor),
-      instructions: finalInstructions,
-      ingredientGroups: scaledIngredientGroups,
-    };
-
-    // Combine all changes for saving to database
-    const allChangesToSave = [...persistedChanges, ...currentUnsavedChanges];
-    const appliedChangesData = {
-      ingredientChanges: allChangesToSave.map((change) => ({
-        from: change.from,
-        to: change.to ? {
-          name: change.to.name,
-          amount: change.to.amount,
-          unit: change.to.unit,
-          preparation: change.to.preparation,
-        } : null, // Preserve complete substitution data
-      })),
-              scalingFactor: selectedScaleFactor,
-    };
-
-    console.log('[DEBUG] ✅ FIXED: Preserving complete substitution data when saving:', {
-      originalAppliedChanges: allChangesToSave.map(change => ({
-        from: change.from,
-        to: change.to ? {
-          name: change.to.name,
-          amount: change.to.amount,
-          unit: change.to.unit,
-          preparation: change.to.preparation,
-        } : null,
-      })),
-      savedAppliedChangesData: appliedChangesData,
-      dataPreserved: allChangesToSave.map(change => ({
-        from: change.from,
-        originalAmount: change.to?.amount || 'N/A',
-        originalUnit: change.to?.unit || 'N/A',
-        savedData: change.to,
-        amountPreserved: !!change.to?.amount,
-        unitPreserved: !!change.to?.unit,
-      })),
-    });
-
-          console.log('[DEBUG] 📋 Preparing recipe for mise save with comprehensive details:', {
-        recipeId: recipe.id,
-        entryPoint,
-        finalRecipeData: {
-          title: finalRecipeData.title,
-          recipeYield: finalRecipeData.recipeYield,
-          ingredientGroupsCount: finalRecipeData.ingredientGroups?.length || 0,
-          totalIngredients: finalRecipeData.ingredientGroups?.reduce((total, group) => 
-            total + (group.ingredients?.length || 0), 0) || 0,
-          instructionsCount: finalRecipeData.instructions?.length || 0,
-          hasImage: !!finalRecipeData.image,
-          hasSourceUrl: !!finalRecipeData.sourceUrl,
-          prepTime: finalRecipeData.prepTime,
-          cookTime: finalRecipeData.cookTime,
-        },
-        appliedChangesData: {
-          scalingFactor: appliedChangesData.scalingFactor,
-          ingredientChangesCount: appliedChangesData.ingredientChanges?.length || 0,
-          ingredientChanges: appliedChangesData.ingredientChanges?.map(change => ({
-            from: change.from,
-            to: change.to ? (typeof change.to === 'string' ? change.to : change.to.name) : null,
-            isRemoval: !change.to,
-            hasAmountData: change.to && typeof change.to === 'object' && !!change.to.amount,
-            hasUnitData: change.to && typeof change.to === 'object' && !!change.to.unit,
-            hasPreparationData: change.to && typeof change.to === 'object' && !!change.to.preparation,
-          })) || [],
-        },
-        originalRecipeData: {
-          title: (originalRecipe || recipe).title,
-          recipeYield: (originalRecipe || recipe).recipeYield,
-          ingredientGroupsCount: (originalRecipe || recipe).ingredientGroups?.length || 0,
-          totalOriginalIngredients: (originalRecipe || recipe).ingredientGroups?.reduce((total, group) => 
-            total + (group.ingredients?.length || 0), 0) || 0,
-          instructionsCount: (originalRecipe || recipe).instructions?.length || 0,
-        },
-        scalingInfo: {
-          selectedScaleFactor,
-          originalYieldValue,
-          finalYieldText: getScaledYieldText(originalRecipe?.recipeYield || recipe?.recipeYield, selectedScaleFactor),
-        },
-      });
-
-    // Check authentication before saving
-    if (!session?.user?.id) {
-      handleError('Authentication Required', 'You need an account to prepare your mise en place.', undefined, {
-        onButtonPress: () => router.push('/login')
-      });
-      return;
-    }
-
-    // Save to mise table
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-      const response = await fetch(`${backendUrl}/api/mise/save-recipe`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: session?.user?.id,
-          originalRecipeId: recipe.id,
-          preparedRecipeData: finalRecipeData,
-          appliedChanges: appliedChangesData,
-          finalYield: getScaledYieldText(originalRecipe?.recipeYield || recipe?.recipeYield, selectedScaleFactor),
-          titleOverride: newTitle || null,
-        }),
-      });
-
-      const result = await response.json();
-      
-      console.log('[DEBUG] Mise save response:', {
-        success: response.ok,
-        status: response.status,
-        result,
-        savedRecipeData: result.miseRecipe ? {
-          id: result.miseRecipe.id,
-          title: result.miseRecipe.title,
-          // Add any other relevant fields from the saved recipe
-        } : null,
-      });
-      
-      if (!response.ok) {
-        if (response.status === 409) {
-          // Recipe already exists in mise with same modifications
-          setIsAlreadyInMise(true);
-          handleError('Already in Mise', result.message || 'This recipe with these modifications is already in your mise en place.', undefined, {
-            onButtonPress: () => router.push('/tabs/mise')
-          });
-        } else {
-          throw new Error(result.error || `Save failed (Status: ${response.status})`);
-        }
-        return;
-      }
-
-      console.log('[Summary] 🚀 Navigating to mise tab after successful save');
-      console.log('[Summary] 📊 Save details:', {
-        recipeId: recipe.id,
-        recipeTitle: recipe.title,
-        miseRecipeId: result.miseRecipe.id,
-        hasModifications: needsSubstitution || needsScaling,
-        modificationsCount: allChangesToSave.length,
-        scalingFactor: selectedScaleFactor,
-      });
-      
-      // Navigate directly to mise tab
-      router.replace('/tabs/mise' as any);
-
-    } catch (saveError: any) {
-      handleError('Save Failed', saveError);
-      return; // Stop execution on failure
-    }
-  }, [recipe, scaledIngredients, scaledIngredientGroups, persistedChanges, currentUnsavedChanges, router, showError, selectedScaleFactor, session, entryPoint, miseRecipeId]);
-
-  const handleGoToSteps = () => InteractionManager.runAfterInteractions(navigateToMise);
-
-  // Removed handleGoToRecipeSteps - no longer needed
-
   const handleGoToMise = () => {
     router.replace('/tabs/mise' as any);
   };
@@ -1576,57 +1371,12 @@ export default function RecipeSummaryScreen() {
     if (needsSubstitution || needsScaling) {
       try {
         setIsSavingForLater(true);
-        
-        // Apply modifications using the unified endpoint
-        let finalInstructions = recipe.instructions || [];
-        let newTitle: string | null = null;
-        
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-        
-        // Only ingredient swaps need the LLM to rewrite steps; scale-only saves instantly
-        // with the steps unchanged (ingredients and yield are scaled below).
-        if (needsSubstitution) {
-          // Flatten all ingredients from ingredient groups for scaling
-          const allIngredients: StructuredIngredient[] = [];
-          if (recipe.ingredientGroups) {
-            recipe.ingredientGroups.forEach(group => {
-              if (group.ingredients && Array.isArray(group.ingredients)) {
-                allIngredients.push(...group.ingredients);
-              }
-            });
-          }
 
-          const response = await fetch(`${backendUrl}/api/recipes/modify-instructions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              originalInstructions: recipe.instructions || [],
-              substitutions: currentUnsavedChanges.map((change) => ({
-                from: change.from,
-                to: change.to ? change.to.name : null,
-              })),
-              originalIngredients: allIngredients,
-              scaledIngredients: scaledIngredients || [],
-              scalingFactor: selectedScaleFactor,
-              skipTitleUpdate: !!params.titleOverride, // Skip title suggestions if title override exists
-            }),
-          });
-        
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || `Modification failed (Status: ${response.status})`);
-          if (!result.modifiedInstructions) throw new Error('Invalid format for modified instructions.');
-        
-          finalInstructions = result.modifiedInstructions;
-        
-          // Capture new title if suggested by LLM
-          if (result.newTitle && result.newTitle.trim() !== '') {
-            newTitle = result.newTitle;
-          }
-        }
+        // Only ingredient swaps go to the LLM; scale-only saves instantly with steps unchanged.
+        const { instructions: finalInstructions, newTitle } = await getFinalSteps();
 
         setIsSavingForLater(false);
 
-        // Create modified recipe data
         const modifiedRecipeData = {
           ...recipe,
           title: newTitle || recipe.title,
@@ -1634,162 +1384,50 @@ export default function RecipeSummaryScreen() {
           instructions: finalInstructions,
           ingredientGroups: scaledIngredientGroups,
         };
+        const appliedChangesData = toAppliedChangesPayload(
+          [...persistedChanges, ...currentUnsavedChanges],
+          selectedScaleFactor,
+        );
 
-        // Combine all changes for saving
-        const allChangesToSaveForFolder = [...persistedChanges, ...currentUnsavedChanges];
-        const appliedChangesData = {
-          ingredientChanges: allChangesToSaveForFolder.map((change) => ({
-            from: change.from,
-            to: change.to ? {
-              name: change.to.name,
-              amount: change.to.amount,
-              unit: change.to.unit,
-              preparation: change.to.preparation,
-            } : null, // Preserve complete substitution data
-          })),
-          scalingFactor: selectedScaleFactor,
-        };
-
-        console.log('[DEBUG] ✅ FIXED: Preserving complete substitution data when saving (handleSaveForLater):', {
-          originalAppliedChanges: allChangesToSaveForFolder.map(change => ({
-            from: change.from,
-            to: change.to ? {
-              name: change.to.name,
-              amount: change.to.amount,
-              unit: change.to.unit,
-              preparation: change.to.preparation,
-            } : null,
-          })),
-          savedAppliedChangesData: appliedChangesData,
-          dataPreserved: allChangesToSaveForFolder.map(change => ({
-            from: change.from,
-            originalAmount: change.to?.amount || 'N/A',
-            originalUnit: change.to?.unit || 'N/A',
-            savedData: change.to,
-            amountPreserved: !!change.to?.amount,
-            unitPreserved: !!change.to?.unit,
-          })),
+        // New/explore entry point: saving a modified recipe always creates a fork.
+        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
+        const saveResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            originalRecipeId: recipe?.id,
+            userId: session.user.id,
+            modifiedRecipeData,
+            appliedChanges: appliedChangesData,
+            folderId: folderId, // Use the folder ID passed from the folder picker
+          }),
         });
 
-        console.log('[DEBUG] Saving modified recipe with data:', {
-          modifiedRecipeData: {
-            title: modifiedRecipeData.title,
-            recipeYield: modifiedRecipeData.recipeYield,
-            ingredientGroups: modifiedRecipeData.ingredientGroups?.map(group => ({
-              name: group.name,
-              ingredients: group.ingredients?.map(ing => ({
-                name: ing.name,
-                amount: ing.amount,
-                unit: ing.unit,
-              })),
-            })),
-          },
-          appliedChangesData,
-          originalRecipeData: {
-            title: (originalRecipe || recipe).title,
-            recipeYield: (originalRecipe || recipe).recipeYield,
-          },
+        const saveResult = await saveResponse.json();
+        if (!saveResponse.ok) throw new Error(saveResult.error || 'Failed to save modified recipe');
+
+        await track('recipe_saved', {
+          recipe_id: recipe.id.toString()
         });
 
-        // Save the modified recipe
-        // NEW/EXPLORE ENTRYPOINT: Always fork when saving modifications (never patch)
-        console.log('[DEBUG] 🔧 New/Explore entrypoint - always creating fork for modified recipe:', recipe?.id);
-        
-        // Always create fork for new/explore entrypoint
-        if (false) {
-          // UPDATE THE EXISTING FORK
-          console.log('[DEBUG] 🔧 Patching existing fork:', recipe?.id, 'parent_recipe_id:', recipe?.parent_recipe_id);
-          
-          // Convert finalInstructions (string[]) to InstructionStep[] format for PATCH
-          const { normalizeInstructionsToSteps } = require('@/utils/recipeUtils');
-          const normalizedInstructions = normalizeInstructionsToSteps(finalInstructions);
-
-          const patchResponse = await fetch(`${backendUrl}/api/recipes/${recipe?.id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              patch: {
-                title: newTitle || recipe?.title,
-                recipeYield: getScaledYieldText(originalRecipe?.recipeYield || recipe?.recipeYield, selectedScaleFactor),
-                instructions: normalizedInstructions,
-                ingredientGroups: scaledIngredientGroups,
-              },
-            }),
+        // Navigate to the fork so subsequent edits PATCH it instead of forking again.
+        if (saveResult.newRecipeId) {
+          router.replace({
+            pathname: '/recipe/summary',
+            params: {
+              recipeData: JSON.stringify({
+                ...modifiedRecipeData,
+                id: saveResult.newRecipeId,
+                parent_recipe_id: recipe.id, // Mark as fork
+                source_type: 'user_modified',
+              }),
+              entryPoint: 'saved',
+              from: '/saved',
+              folderId: folderId, // Use the folder ID from folder picker
+              isModified: 'true',
+            },
           });
-
-          if (!patchResponse.ok) {
-            const patchResult = await patchResponse.json();
-            throw new Error(patchResult.error || 'Failed to update recipe');
-          }
-
-          console.log('[DEBUG] ✅ Successfully patched existing fork');
-          
-          // Track recipe updated event
-          console.log('[POSTHOG] Tracking event: recipe_updated', { 
-            recipeId: recipe?.id?.toString(), 
-            inputType: entryPoint 
-          });
-          await track('recipe_updated', { 
-            recipeId: recipe?.id?.toString(), 
-            inputType: entryPoint 
-          });
-
-        } else {
-          // FIRST EDIT → CREATE A FORK (existing flow)
-          console.log('[DEBUG] 🔧 Creating new fork from original recipe:', recipe?.id);
-          
-          const saveResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              originalRecipeId: recipe?.id,
-              userId: session.user.id,
-              modifiedRecipeData,
-              appliedChanges: appliedChangesData,
-              folderId: folderId, // Use the folder ID passed from the folder picker
-            }),
-          });
-
-          console.log('[DEBUG] Save modified API call with folderId:', {
-            folderId: folderId,
-            fromFolderPicker: true,
-          });
-
-          const saveResult = await saveResponse.json();
-          if (!saveResponse.ok) throw new Error(saveResult.error || 'Failed to save modified recipe');
-
-          console.log('[DEBUG] ✅ Successfully created new fork');
-          
-          // Track recipe saved event
-          console.log('[POSTHOG] Tracking event: recipe_saved', { 
-            recipe_id: recipe.id.toString()
-          });
-          await track('recipe_saved', { 
-            recipe_id: recipe.id.toString()
-          });
-
-          // CRITICAL: Navigate to the fork so subsequent edits hit PATCH path automatically
-          // This prevents the "keep forking" problem by ensuring the screen shows the forked recipe
-          if (saveResult.newRecipeId) {
-            console.log('[DEBUG] 🔄 Navigating to fork to enable PATCH path:', saveResult.newRecipeId);
-            // Navigate to the fork with isModified=true so future edits use PATCH
-            router.replace({
-              pathname: '/recipe/summary',
-              params: {
-                recipeData: JSON.stringify({
-                  ...modifiedRecipeData,
-                  id: saveResult.newRecipeId,
-                  parent_recipe_id: recipe.id, // Mark as fork
-                  source_type: 'user_modified',
-                }),
-                entryPoint: 'saved',
-                from: '/saved',
-                folderId: folderId, // Use the folder ID from folder picker
-                isModified: 'true',
-              },
-            });
-            return; // Exit early since we're navigating
-          }
+          return; // Exit early since we're navigating
         }
 
         // Navigate to the specific folder that the recipe was saved to
@@ -1886,66 +1524,13 @@ export default function RecipeSummaryScreen() {
     });
 
     try {
-      let finalInstructions = recipe.instructions || [];
-      let newTitle: string | null = null;
-
-      // Only ingredient swaps need the LLM to rewrite steps. Scale-only cooks instantly:
-      // ingredients and yield are scaled below, steps are kept as-is.
-      if (needsSubstitution) {
-        console.log('[Summary] Modifications detected, calling modify-instructions endpoint');
-        
-        // Check removal limit
-        const removalCount = [...persistedChanges, ...currentUnsavedChanges].filter((c) => !c.to).length;
-        if (removalCount > 2) {
-          handleError('Limit Reached', 'You can only remove up to 2 ingredients per recipe.');
-          return;
-        }
-
-        // Flatten all ingredients from ingredient groups for scaling
-        const allIngredients: StructuredIngredient[] = [];
-        if (recipe.ingredientGroups) {
-          recipe.ingredientGroups.forEach(group => {
-            if (group.ingredients && Array.isArray(group.ingredients)) {
-              allIngredients.push(...group.ingredients);
-            }
-          });
-        }
-
-        // Call modify-instructions API
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-        if (!backendUrl) {
-          throw new Error('Backend API URL is not configured.');
-        }
-
-        const response = await fetch(`${backendUrl}/api/recipes/modify-instructions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalInstructions: recipe.instructions || [],
-            substitutions: currentUnsavedChanges.map((change) => ({
-              from: change.from,
-              to: change.to ? change.to.name : null,
-            })),
-            originalIngredients: allIngredients,
-            scaledIngredients: scaledIngredients || [],
-            scalingFactor: selectedScaleFactor,
-            skipTitleUpdate: !!params.titleOverride,
-          }),
-        });
-
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `Modification failed (Status: ${response.status})`);
-        if (!result.modifiedInstructions) throw new Error('Invalid format for modified instructions.');
-
-        finalInstructions = result.modifiedInstructions;
-
-        // Capture new title if suggested by LLM
-        if (result.newTitle && result.newTitle.trim() !== '') {
-          newTitle = result.newTitle;
-        }
-
-        console.log('[Summary] Successfully modified instructions for cook now');
+      if (countRemovals({ persistedChanges, currentUnsavedChanges }) > MAX_REMOVALS) {
+        handleError('Limit Reached', 'You can only remove up to 2 ingredients per recipe.');
+        return;
       }
+
+      // Only ingredient swaps go to the LLM; scale-only cooks instantly with steps unchanged.
+      const { instructions: finalInstructions, newTitle } = await getFinalSteps();
 
       // Filter out removed ingredients before sending to mise
       const filteredIngredientGroups = scaledIngredientGroups.map(group => ({
@@ -1972,18 +1557,8 @@ export default function RecipeSummaryScreen() {
         ingredientGroups: filteredIngredientGroups,
       };
 
-      // Prepare applied changes for mise
-      const appliedChanges = {
-        ingredientChanges: currentUnsavedChanges.map((change) => ({
-          from: change.from,
-          to: change.to ? {
-            name: change.to.name,
-            amount: change.to.amount,
-            unit: change.to.unit,
-          } : null,
-        })),
-        scalingFactor: selectedScaleFactor,
-      };
+      // Changes relative to this recipe (Mise rebuilds from it by id when reopened).
+      const appliedChanges = toAppliedChangesPayload(currentUnsavedChanges, selectedScaleFactor);
 
       console.log('[Summary] 🚀 Adding recipe to mise before cooking:', {
         title: preparedRecipeData.title,
@@ -2052,116 +1627,20 @@ export default function RecipeSummaryScreen() {
     }
 
     try {
-      // Only ingredient swaps need the LLM (to rewrite the steps). A scale-only update is done
-      // locally — ingredients and yield are recomputed and saved in one quick request.
-      const needsSubstitution = currentUnsavedChanges.length > 0;
-      const needsScaling = needsSubstitution && selectedScaleFactor !== 1;
+      // Ingredient swaps go to the LLM, rebuilt from the canonical steps with all changes
+      // (never the already-rewritten ones). Scale-only is local and instant, steps unchanged.
+      setIsSavingModifications(true);
+      const { instructions: finalInstructions, newTitle } = await getFinalSteps();
 
-      let processedRecipeData = recipe;
-      let finalInstructions = recipe.instructions || [];
-      let newTitle: string | null = null;
-
-      // Process modifications with LLM if needed
-      if (needsSubstitution || needsScaling) {
-        setIsSavingModifications(true);
-        console.log('[Summary] Processing modifications with LLM before saving...');
-        
-        // Use the recipe data directly (local modifications removed)
-        const baseRecipe = recipe;
-
-        // Flatten all ingredients from ingredient groups for scaling
-        const allIngredients: StructuredIngredient[] = [];
-        if (baseRecipe.ingredientGroups) {
-          baseRecipe.ingredientGroups.forEach(group => {
-            if (group.ingredients && Array.isArray(group.ingredients)) {
-              allIngredients.push(...group.ingredients);
-            }
-          });
-        }
-
-        // Call modify-instructions API to process changes
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-        const response = await fetch(`${backendUrl}/api/recipes/modify-instructions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalInstructions: baseRecipe.instructions || [],
-            substitutions: currentUnsavedChanges.map((change) => ({
-              from: change.from,
-              to: change.to ? change.to.name : null,
-            })),
-            originalIngredients: allIngredients,
-            scaledIngredients: scaledIngredients || [],
-            scalingFactor: selectedScaleFactor,
-            skipTitleUpdate: !!params.titleOverride, // Skip title suggestions if title override exists
-          }),
-        });
-
-        const result = await response.json();
-        if (!response.ok) {
-          throw new Error(result.error || `Modification processing failed (Status: ${response.status})`);
-        }
-        if (!result.modifiedInstructions) {
-          throw new Error('Invalid format for modified instructions.');
-        }
-
-        finalInstructions = result.modifiedInstructions;
-        
-        // Capture new title if suggested by LLM
-        if (result.newTitle && result.newTitle.trim() !== '') {
-          newTitle = result.newTitle;
-        }
-
-        // Create the processed recipe data
-        processedRecipeData = {
-          ...baseRecipe,
-          title: newTitle || baseRecipe.title,
-          recipeYield: getScaledYieldText(originalRecipe?.recipeYield || baseRecipe.recipeYield, selectedScaleFactor),
-          instructions: finalInstructions,
-          ingredientGroups: scaledIngredientGroups,
-        };
-
-        console.log('[Summary] ✅ LLM processing completed:', {
-          originalInstructionsCount: baseRecipe.instructions?.length || 0,
-          processedInstructionsCount: finalInstructions.length,
-          newTitle: newTitle,
-          scalingFactor: selectedScaleFactor,
-          substitutionsCount: currentUnsavedChanges.length,
-        });
-      } else {
-        // Scale-only: no LLM. Steps are kept as-is; ingredients and yield reflect the new scale.
-        setIsSavingModifications(true);
-        processedRecipeData = {
-          ...recipe,
-          recipeYield: getScaledYieldText(originalRecipe?.recipeYield || recipe.recipeYield, selectedScaleFactor),
-          ingredientGroups: scaledIngredientGroups,
-        };
-      }
-
-      // Combine all changes for saving modifications
-      const allChangesToSaveForMise = [...persistedChanges, ...currentUnsavedChanges];
-      const appliedChangesData = {
-        ingredientChanges: allChangesToSaveForMise.map((change) => ({
-          from: change.from,
-          to: change.to ? {
-            name: change.to.name,
-            amount: change.to.amount,
-            unit: change.to.unit,
-            preparation: change.to.preparation,
-          } : null,
-        })),
-        scalingFactor: selectedScaleFactor,
+      const processedRecipeData = {
+        ...recipe,
+        title: newTitle || recipe.title,
+        recipeYield: getScaledYieldText(originalRecipe?.recipeYield || recipe.recipeYield, selectedScaleFactor),
+        instructions: finalInstructions,
+        ingredientGroups: scaledIngredientGroups,
       };
-
-      console.log('[Summary] Saving processed modifications to database:', {
-        miseRecipeId,
-        selectedScaleFactor,
-        appliedChangesCount: allChangesToSaveForMise.length,
-        processedRecipeTitle: processedRecipeData.title,
-        processedRecipeYield: processedRecipeData.recipeYield,
-        instructionsCount: processedRecipeData.instructions?.length || 0,
-        needsLLMProcessing: needsSubstitution || needsScaling,
-      });
+      const allChangesToSaveForMise = [...persistedChanges, ...currentUnsavedChanges];
+      const appliedChangesData = toAppliedChangesPayload(allChangesToSaveForMise, selectedScaleFactor);
 
       // Save the processed recipe to database
       const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
@@ -2185,15 +1664,6 @@ export default function RecipeSummaryScreen() {
 
       // Reset modifications state
       setHasModifications(false);
-      
-      console.log('[Summary] 🚀 Navigating to mise tab after successful modification save');
-      console.log('[Summary] 📊 Modification save details:', {
-        miseRecipeId,
-        recipeTitle: processedRecipeData.title,
-        hasModifications: needsSubstitution || needsScaling,
-        modificationsCount: allChangesToSaveForMise.length,
-        scalingFactor: selectedScaleFactor,
-      });
       
       // Navigate directly to mise tab (consistent with other entrypoints)
       router.replace('/tabs/mise' as any);
@@ -2229,68 +1699,9 @@ export default function RecipeSummaryScreen() {
     setIsSavingChanges(true);
 
     try {
-      // Check if we have modifications that need LLM processing
-      const needsSubstitution = currentUnsavedChanges.length > 0;
       // Only ingredient swaps go to the LLM; scale-only saves instantly with steps unchanged.
-      const needsScaling = needsSubstitution && selectedScaleFactor !== 1;
-      
-      let finalInstructions = recipe.instructions || [];
-      let newTitle: string | null = null;
+      const { instructions: finalInstructions, newTitle } = await getFinalSteps();
 
-      // Process modifications with LLM if needed
-      if (needsSubstitution || needsScaling) {
-        console.log('[Summary] Processing modifications with LLM before saving changes...');
-        
-        // Use the recipe data directly (local modifications removed)
-        const baseRecipe = recipe;
-
-        // Flatten all ingredients from ingredient groups for scaling
-        const allIngredients: StructuredIngredient[] = [];
-        if (baseRecipe.ingredientGroups) {
-          baseRecipe.ingredientGroups.forEach(group => {
-            if (group.ingredients && Array.isArray(group.ingredients)) {
-              allIngredients.push(...group.ingredients);
-            }
-          });
-        }
-
-        // Call modify-instructions API to process changes
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-        const response = await fetch(`${backendUrl}/api/recipes/modify-instructions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalInstructions: baseRecipe.instructions || [],
-            substitutions: currentUnsavedChanges.map((change) => ({
-              from: change.from,
-              to: change.to ? change.to.name : null,
-            })),
-            originalIngredients: allIngredients,
-            scaledIngredients: scaledIngredients || [],
-            scalingFactor: selectedScaleFactor,
-            skipTitleUpdate: !!params.titleOverride,
-          }),
-        });
-
-        const result = await response.json();
-        if (!response.ok) {
-          throw new Error(result.error || `Modification processing failed (Status: ${response.status})`);
-        }
-        if (!result.modifiedInstructions) {
-          throw new Error('Invalid format for modified instructions.');
-        }
-
-        finalInstructions = result.modifiedInstructions;
-        
-        // Capture new title if suggested by LLM
-        if (result.newTitle && result.newTitle.trim() !== '') {
-          newTitle = result.newTitle;
-        }
-
-        console.log('[Summary] ✅ LLM processing completed for save changes');
-      }
-
-      // Create modified recipe data
       const modifiedRecipeData = {
         ...recipe,
         title: newTitle || recipe.title,
@@ -2298,21 +1709,10 @@ export default function RecipeSummaryScreen() {
         instructions: finalInstructions,
         ingredientGroups: scaledIngredientGroups,
       };
-
-      // Combine all changes for saving
-      const allChangesToSave = [...persistedChanges, ...currentUnsavedChanges];
-      const appliedChangesData = {
-        ingredientChanges: allChangesToSave.map((change) => ({
-          from: change.from,
-          to: change.to ? {
-            name: change.to.name,
-            amount: change.to.amount,
-            unit: change.to.unit,
-            preparation: change.to.preparation,
-          } : null,
-        })),
-        scalingFactor: selectedScaleFactor,
-      };
+      const appliedChangesData = toAppliedChangesPayload(
+        [...persistedChanges, ...currentUnsavedChanges],
+        selectedScaleFactor,
+      );
 
       const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
       
@@ -2852,7 +2252,6 @@ export default function RecipeSummaryScreen() {
       />
 
       <RecipeFooterButtons
-        handleGoToSteps={handleGoToSteps}
         isRewriting={isRewriting}
         isScalingInstructions={isScalingInstructions}
         handleSaveToFolder={handleSaveToFolder}

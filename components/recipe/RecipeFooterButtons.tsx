@@ -16,7 +16,6 @@ import FolderPickerModal from '@/components/FolderPickerModal';
 import { useAuth } from '@/context/AuthContext';
 
 type RecipeFooterButtonsProps = {
-  handleGoToSteps: () => void;
   isRewriting: boolean;
   isScalingInstructions: boolean;
   handleSaveToFolder: (folderId: number) => void; // Updated to accept folderId
@@ -37,7 +36,6 @@ type RecipeFooterButtonsProps = {
 };
 
 const RecipeFooterButtons: React.FC<RecipeFooterButtonsProps> = ({
-  handleGoToSteps,
   isRewriting,
   isScalingInstructions,
   handleSaveToFolder, // Updated prop name
