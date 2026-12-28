@@ -102,3 +102,15 @@ export function buildGroceryShareText(list: GroceryList): string {
   lines.push('Made with help from Olea');
   return lines.join('\n');
 }
+
+/** Optimistically add a just-typed manual item under "Other" until the server files it. */
+export function addPendingManualRow(list: GroceryList, text: string): GroceryList {
+  const row: GroceryRow = {
+    id: `manual:pending-${Date.now()}`, kind: 'manual', key: null, name: text, qtyText: '', qty: null,
+    optional: false, checked: false, sources: [],
+  };
+  const sections = list.sections.some((s) => s.aisle === 'other')
+    ? list.sections.map((s) => (s.aisle === 'other' ? { ...s, items: [...s.items, row] } : s))
+    : [...list.sections, { aisle: 'other', label: 'Other', items: [row] }];
+  return { ...list, sections };
+}

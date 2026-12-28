@@ -60,7 +60,20 @@ router.get('/list', async (req: Request, res: Response) => {
 
     const resolved = await resolveRecipeLines(lines, { budgetMs: 3000, requestId });
     const pantry = new Set<string>((pantryQ.data ?? []).map((p: any) => p.item_key));
-    const { items, hiddenPantry } = aggregate(resolved, pantry);
+    const units = req.query.units === 'metric' || req.query.units === 'us' ? req.query.units : undefined;
+    const { items, hiddenPantry } = aggregate(resolved, pantry, units);
+
+    // File manual items that don't have an aisle yet (added since the last load).
+    const manualRows = manualQ.data ?? [];
+    const unfiled = manualRows.filter((m: any) => !m.item_key);
+    if (unfiled.length) {
+      const keys = await resolveNames(unfiled.map((m: any) => m.text), 2500, requestId);
+      await Promise.all(unfiled.map((m: any, i: number) => {
+        if (!keys[i]) return null;
+        m.item_key = keys[i];
+        return db.from('user_grocery_manual_items').update({ item_key: keys[i] }).eq('id', m.id);
+      }));
+    }
 
     const checks = new Map<string, number | null>((checksQ.data ?? []).map((c: any) => [c.item_key, c.checked_qty === null ? null : Number(c.checked_qty)]));
     const catalog = await loadCatalog();
@@ -75,7 +88,7 @@ router.get('/list', async (req: Request, res: Response) => {
       const checked = checks.has(it.key) && (c === null || c === undefined || it.qty === null || it.qty <= c + 1e-6);
       push(it.aisle, { id: `item:${it.key}`, kind: 'recipe', key: it.key, name: it.name, qtyText: it.qtyText, qty: it.qty, optional: it.optional, checked, sources: it.sources });
     }
-    for (const m of manualQ.data ?? []) {
+    for (const m of manualRows) {
       const aisle = (m.item_key && catalog.get(m.item_key)?.aisle) || 'other';
       push(aisle, { id: `manual:${m.id}`, kind: 'manual', key: m.item_key, name: m.text, qtyText: '', qty: null, optional: false, checked: !!m.is_checked, sources: [] });
     }
@@ -128,8 +141,8 @@ router.post('/manual', async (req: Request, res: Response) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
   if (!userId || !text) return res.status(400).json({ error: 'Missing userId or text' });
   try {
-    const [key] = await resolveNames([text], 2500, requestId);
-    const { data, error } = await db.from('user_grocery_manual_items').insert({ user_id: userId, text, item_key: key }).select('id').single();
+    // Save immediately; the aisle (item_key) is resolved by the next GET /list.
+    const { data, error } = await db.from('user_grocery_manual_items').insert({ user_id: userId, text }).select('id').single();
     if (error) throw error;
     res.status(201).json({ id: data.id });
   } catch (err) {

@@ -99,19 +99,23 @@ export default function GroceryListSection({ onOpenPantry, onStartAdd }: Grocery
       closeAdd();
       return;
     }
-    addManual.mutate(text, { onSuccess: () => setAddText('') });
+    addManual.mutate(text);
+    closeAdd();
   }, [addText, addManual, closeAdd]);
 
   const renderRow = (row: GroceryRow) => {
     const isOpen = expanded.has(row.id);
     const name = displayName(row.name);
     const canExpand = row.kind === 'recipe';
+    const pending = row.id.startsWith('manual:pending-'); // optimistic row, not saved yet
     return (
       <View key={row.id} style={styles.rowWrap}>
         <View style={styles.row}>
+          {/* Left part (checkbox + name) checks the item off. */}
           <TouchableOpacity
             style={styles.rowMain}
             onPress={() => toggleRow.mutate({ row, checked: !row.checked })}
+            disabled={pending}
             activeOpacity={0.8}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: row.checked }}
@@ -130,25 +134,33 @@ export default function GroceryListSection({ onOpenPantry, onStartAdd }: Grocery
                 {row.optional && <Text style={styles.optionalTag}>{'  '}optional</Text>}
               </Text>
             </View>
-            {!!row.qtyText && (
+            {!canExpand && !!row.qtyText && (
               <Text style={[styles.qtyText, row.checked && styles.rowTextChecked]}>{row.qtyText}</Text>
             )}
           </TouchableOpacity>
 
           {canExpand ? (
+            // Right part (quantity + chevron) shows where it's used.
             <TouchableOpacity
-              style={styles.trailingButton}
+              style={styles.expandArea}
               onPress={() => toggleExpanded(row.id)}
+              activeOpacity={0.6}
               accessibilityRole="button"
               accessibilityState={{ expanded: isOpen }}
               accessibilityLabel={isOpen ? `Hide details for ${name}` : `Show details for ${name}`}
             >
-              <MaterialCommunityIcons name={isOpen ? 'chevron-up' : 'chevron-down'} size={20} color={COLORS.textMuted} />
+              {!!row.qtyText && (
+                <Text style={[styles.qtyText, row.checked && styles.rowTextChecked]} numberOfLines={1}>{row.qtyText}</Text>
+              )}
+              <View style={styles.chevron}>
+                <MaterialCommunityIcons name={isOpen ? 'chevron-up' : 'chevron-down'} size={16} color={COLORS.textMuted} />
+              </View>
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
               style={styles.trailingButton}
               onPress={() => deleteManual.mutate(row)}
+              disabled={pending}
               accessibilityRole="button"
               accessibilityLabel={`Remove ${name}`}
             >
@@ -159,20 +171,19 @@ export default function GroceryListSection({ onOpenPantry, onStartAdd }: Grocery
 
         {canExpand && isOpen && (
           <View style={styles.details}>
-            {row.sources.map((s, i) => (
-              <Text key={`${s.recipeId}-${i}`} style={styles.sourceText}>
-                {s.recipeTitle} · {s.text}
-              </Text>
-            ))}
+            <Text style={styles.sourceText}>
+              From {[...new Set(row.sources.map((s) => `\u201C${s.recipeTitle}\u201D`))].join(', ')}
+            </Text>
             {!!row.key && (
               <TouchableOpacity
                 style={styles.detailAction}
                 onPress={() => addToPantry.mutate({ key: row.key!, name: row.name })}
                 accessibilityRole="button"
-                accessibilityLabel={`Always have ${name}. Moves it to your pantry and off the list.`}
+                accessibilityLabel={`Always have ${name}? Add to pantry. Moves it off the list.`}
               >
-                <MaterialCommunityIcons name="home-outline" size={16} color={COLORS.textDark} />
-                <Text style={styles.detailActionText}>Always have this</Text>
+                <Text style={styles.detailActionText}>
+                  Always have this ingredient? <Text style={styles.detailActionLink}>Add to pantry</Text>
+                </Text>
               </TouchableOpacity>
             )}
           </View>
@@ -292,20 +303,12 @@ export default function GroceryListSection({ onOpenPantry, onStartAdd }: Grocery
             placeholderTextColor={COLORS.textMuted}
             returnKeyType="done"
             onSubmitEditing={submitAdd}
-            blurOnSubmit={false}
-            editable={!addManual.isPending}
             autoFocus
             accessibilityLabel="New grocery item"
           />
-          {addManual.isPending ? (
-            <View style={styles.trailingButton}>
-              <ActivityIndicator size="small" color={COLORS.textMuted} />
-            </View>
-          ) : (
-            <TouchableOpacity onPress={submitAdd} style={styles.trailingButton} accessibilityRole="button" accessibilityLabel="Add item">
-              <MaterialCommunityIcons name="check" size={22} color={COLORS.textMuted} />
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity onPress={submitAdd} style={styles.trailingButton} accessibilityRole="button" accessibilityLabel="Add item">
+            <MaterialCommunityIcons name="check" size={22} color={COLORS.textMuted} />
+          </TouchableOpacity>
           <TouchableOpacity onPress={closeAdd} style={styles.trailingButton} accessibilityRole="button" accessibilityLabel="Cancel adding item">
             <MaterialCommunityIcons name="close" size={22} color={COLORS.textMuted} />
           </TouchableOpacity>
@@ -389,7 +392,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
   } as ViewStyle,
   rowMain: {
-    flex: 1,
+    flex: 55,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: SPACING.sm,
@@ -425,8 +428,20 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     textAlign: 'right',
     flexShrink: 0,
-    maxWidth: '40%',
   } as TextStyle,
+  expandArea: {
+    flex: 45, // with rowMain's flex: 55 → roughly left/right halves
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    alignSelf: 'stretch',
+    minHeight: 44,
+  } as ViewStyle,
+  chevron: {
+    width: 28,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  } as ViewStyle,
   trailingButton: {
     width: 44,
     height: 44,
@@ -445,15 +460,16 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.xxs,
   } as TextStyle,
   detailAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
     alignSelf: 'flex-start',
-    minHeight: 44,
-    gap: SPACING.xs,
+    minHeight: 36,
+    justifyContent: 'center',
   } as ViewStyle,
   detailActionText: {
     ...bodyText,
     fontSize: FONT.size.caption,
+    color: COLORS.textMuted,
+  } as TextStyle,
+  detailActionLink: {
     color: COLORS.textDark,
     textDecorationLine: 'underline',
   } as TextStyle,

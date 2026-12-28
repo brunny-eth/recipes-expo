@@ -1,26 +1,13 @@
 /**
  * Pantry: catalog items the user always has. They're always left off the grocery list.
  * Replaces the old substring-based HouseholdStaplesModal. Changes save immediately.
+ * Styled as a page sheet that matches the grocery list (same title, aisle headers and rows).
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Modal,
-  TouchableOpacity,
-  Pressable,
-  ScrollView,
-  TextInput,
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  ViewStyle,
-  TextStyle,
-} from 'react-native';
+import { View, Text, StyleSheet, Modal, TouchableOpacity, ScrollView, TextInput, ActivityIndicator, ViewStyle, TextStyle } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { COLORS, SPACING, RADIUS, OVERLAYS } from '@/constants/theme';
-import { bodyStrongText, bodyText, FONT } from '@/constants/typography';
+import { COLORS, SPACING } from '@/constants/theme';
+import { bodyText, FONT } from '@/constants/typography';
 import { displayName, PantryItem } from '@/lib/grocery';
 import { useAddToPantry, useGrocerySearch, usePantry, useRemoveFromPantry } from '@/hooks/useGrocery';
 
@@ -77,10 +64,12 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
     setQuery('');
   };
 
+  const addIcon = <MaterialCommunityIcons name="plus" size={20} color={COLORS.textDark} />;
+
   const renderSearch = () => {
     if (!searching) return null;
     return (
-      <View style={styles.block}>
+      <View style={styles.section}>
         {results.map((item) => {
           const inPantry = pantryKeys.has(item.key);
           return (
@@ -93,11 +82,7 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
               accessibilityLabel={inPantry ? `${displayName(item.name)}, already in pantry` : `Add ${displayName(item.name)} to pantry`}
             >
               <Text style={[styles.rowText, inPantry && styles.rowTextMuted]}>{displayName(item.name)}</Text>
-              {inPantry ? (
-                <Text style={styles.rowMeta}>In pantry</Text>
-              ) : (
-                <MaterialCommunityIcons name="plus" size={20} color={COLORS.textDark} />
-              )}
+              <View style={styles.trailing}>{inPantry ? <Text style={styles.rowMeta}>In pantry</Text> : addIcon}</View>
             </TouchableOpacity>
           );
         })}
@@ -112,11 +97,9 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
             <Text style={styles.rowText} numberOfLines={1}>
               Add &lsquo;{trimmed}&rsquo;
             </Text>
-            {addToPantry.isPending ? (
-              <ActivityIndicator size="small" color={COLORS.textMuted} />
-            ) : (
-              <MaterialCommunityIcons name="plus" size={20} color={COLORS.textDark} />
-            )}
+            <View style={styles.trailing}>
+              {addToPantry.isPending ? <ActivityIndicator size="small" color={COLORS.textMuted} /> : addIcon}
+            </View>
           </TouchableOpacity>
         )}
         {!searchSettled && results.length === 0 && (
@@ -126,13 +109,19 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
     );
   };
 
+  const sectionHeader = (title: string) => (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+    </View>
+  );
+
   const renderPantry = () => {
     if (pantry.isPending) {
       return <ActivityIndicator style={styles.inlineSpinner} size="small" color={COLORS.textMuted} />;
     }
     if (pantry.isError) {
       return (
-        <View style={styles.block}>
+        <View style={styles.section}>
           <Text style={styles.mutedText}>Couldn&apos;t load your pantry.</Text>
           <TouchableOpacity onPress={() => pantry.refetch()} style={styles.linkButton} accessibilityRole="button">
             <Text style={styles.linkText}>Try again</Text>
@@ -144,31 +133,34 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
     const suggestions = pantry.data?.suggestions ?? [];
     return (
       <>
-        <Text style={styles.sectionHeader}>In your pantry</Text>
-        {items.length === 0 ? (
-          <Text style={[styles.mutedText, styles.blockPad]}>Nothing yet. Search above or pick from the suggestions.</Text>
-        ) : (
-          items.map((item) => (
-            <View key={item.key} style={styles.row}>
-              <Text style={styles.rowText}>{displayName(item.name)}</Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setNotice(null);
-                  removeFromPantry.mutate(item.key);
-                }}
-                style={styles.iconButton}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${displayName(item.name)} from pantry`}
-              >
-                <MaterialCommunityIcons name="close" size={18} color={COLORS.textMuted} />
-              </TouchableOpacity>
-            </View>
-          ))
-        )}
+        <View style={styles.section}>
+          {sectionHeader('In your pantry')}
+          {items.length === 0 ? (
+            <Text style={[styles.mutedText, styles.emptyText]}>Nothing yet. Search above or pick from the suggestions.</Text>
+          ) : (
+            items.map((item) => (
+              <View key={item.key} style={styles.row}>
+                <Text style={styles.rowText}>{displayName(item.name)}</Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setNotice(null);
+                    removeFromPantry.mutate(item.key);
+                  }}
+                  style={styles.trailing}
+                  hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${displayName(item.name)} from pantry`}
+                >
+                  <MaterialCommunityIcons name="close" size={16} color={COLORS.textMuted} />
+                </TouchableOpacity>
+              </View>
+            ))
+          )}
+        </View>
 
         {suggestions.length > 0 && (
-          <>
-            <Text style={[styles.sectionHeader, styles.sectionHeaderSpaced]}>Suggestions</Text>
+          <View style={styles.section}>
+            {sectionHeader('Suggestions')}
             {suggestions.map((item) => (
               <TouchableOpacity
                 key={item.key}
@@ -178,165 +170,171 @@ export default function PantryModal({ visible, onClose }: PantryModalProps) {
                 accessibilityLabel={`Add ${displayName(item.name)} to pantry`}
               >
                 <Text style={styles.rowText}>{displayName(item.name)}</Text>
-                <MaterialCommunityIcons name="plus" size={20} color={COLORS.textDark} />
+                <View style={styles.trailing}>{addIcon}</View>
               </TouchableOpacity>
             ))}
-          </>
+          </View>
         )}
       </>
     );
   };
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close pantry" />
-        <View style={styles.modalContainer}>
-          <View style={styles.header}>
-            <Text style={styles.title}>Pantry</Text>
-            <Text style={styles.subtitle}>Things you always have. They&apos;re left off your grocery list.</Text>
-          </View>
-
-          <View style={styles.searchBox}>
-            <MaterialCommunityIcons name="magnify" size={20} color={COLORS.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search or add an item"
-              placeholderTextColor={COLORS.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="done"
-              onSubmitEditing={() => {
-                if (searchSettled && results.length === 0) handleAddText();
-              }}
-              accessibilityLabel="Search pantry items"
-            />
-            {query.length > 0 && (
-              <TouchableOpacity onPress={() => setQuery('')} style={styles.clearButton} accessibilityRole="button" accessibilityLabel="Clear search">
-                <MaterialCommunityIcons name="close-circle" size={18} color={COLORS.textMuted} />
-              </TouchableOpacity>
-            )}
-          </View>
-
-          {notice && <Text style={styles.notice}>{notice}</Text>}
-
-          <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator>
-            {searching ? renderSearch() : renderPantry()}
-          </ScrollView>
-
-          <TouchableOpacity onPress={onClose} style={styles.doneButton} accessibilityRole="button">
-            <Text style={styles.doneButtonText}>Done</Text>
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={styles.sheet}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Pantry</Text>
+          <TouchableOpacity onPress={onClose} style={styles.doneButton} accessibilityRole="button" accessibilityLabel="Done">
+            <Text style={styles.doneText}>Done</Text>
           </TouchableOpacity>
         </View>
-      </KeyboardAvoidingView>
+        <Text style={styles.subtitle}>{'Things you always have.\nThese are left off of your grocery list.'}</Text>
+
+        <View style={styles.searchRow}>
+          <MaterialCommunityIcons name="magnify" size={20} color={COLORS.textMuted} />
+          <TextInput
+            style={styles.searchInput}
+            value={query}
+            onChangeText={setQuery}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            onSubmitEditing={() => {
+              if (searchSettled && results.length === 0) handleAddText();
+            }}
+            accessibilityLabel="Search pantry items"
+          />
+          {query.length > 0 && (
+            <TouchableOpacity onPress={() => setQuery('')} style={styles.trailing} accessibilityRole="button" accessibilityLabel="Clear search">
+              <MaterialCommunityIcons name="close" size={16} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {notice && <Text style={styles.notice}>{notice}</Text>}
+
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+          showsVerticalScrollIndicator={false}
+        >
+          {searching ? renderSearch() : renderPantry()}
+        </ScrollView>
+      </View>
     </Modal>
   );
 }
 
+// Mirrors components/GroceryListSection.tsx so the pantry reads as part of the grocery list.
 const styles = StyleSheet.create({
-  overlay: {
+  sheet: {
     flex: 1,
-    backgroundColor: OVERLAYS.medium,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: SPACING.pageHorizontal,
-  } as ViewStyle,
-  modalContainer: {
-    backgroundColor: COLORS.white,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.xl,
-    width: '100%',
-    maxWidth: 420,
-    maxHeight: '85%',
+    backgroundColor: COLORS.background,
+    paddingTop: SPACING.lg,
   } as ViewStyle,
   header: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: SPACING.md,
+    justifyContent: 'space-between',
+    width: '90%',
+    marginLeft: '5%',
   } as ViewStyle,
   title: {
-    ...bodyStrongText,
-    fontSize: FONT.size.lg,
+    fontFamily: FONT.family.graphikMedium,
+    fontSize: 28,
+    fontWeight: '600',
+    lineHeight: 32,
     color: COLORS.textDark,
-    textAlign: 'center',
-    marginBottom: SPACING.xs,
+  } as TextStyle,
+  doneButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  } as ViewStyle,
+  doneText: {
+    ...bodyText,
+    fontSize: FONT.size.body,
+    color: COLORS.textDark,
+    fontWeight: '600',
   } as TextStyle,
   subtitle: {
     ...bodyText,
     fontSize: FONT.size.body,
     lineHeight: 22,
     color: COLORS.textMuted,
-    textAlign: 'center',
+    width: '90%',
+    marginLeft: '5%',
+    marginTop: SPACING.xs,
+    marginBottom: SPACING.md,
   } as TextStyle,
-  searchBox: {
+  searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    width: '90%',
+    marginLeft: '5%',
     minHeight: 44,
-    borderWidth: 1,
-    borderColor: COLORS.black,
-    borderRadius: RADIUS.sm,
-    paddingLeft: SPACING.sm,
-    marginBottom: SPACING.sm,
+    gap: SPACING.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.textMuted,
+    marginBottom: SPACING.md,
   } as ViewStyle,
   searchInput: {
-    ...bodyText,
     flex: 1,
+    fontFamily: FONT.family.body,
     fontSize: FONT.size.body,
     color: COLORS.textDark,
     paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.sm,
   } as TextStyle,
-  clearButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  } as ViewStyle,
   notice: {
     ...bodyText,
     fontSize: FONT.size.caption,
     color: COLORS.error,
+    width: '90%',
+    marginLeft: '5%',
     marginBottom: SPACING.sm,
   } as TextStyle,
   scroll: {
-    flexGrow: 0,
-    flexShrink: 1,
+    flex: 1,
+  } as ViewStyle,
+  scrollContent: {
+    paddingBottom: SPACING.xl * 2,
+  } as ViewStyle,
+  section: {
+    width: '90%',
+    marginLeft: '5%',
+    paddingVertical: SPACING.sm,
     marginBottom: SPACING.md,
   } as ViewStyle,
-  block: {
-    paddingBottom: SPACING.sm,
-  } as ViewStyle,
-  blockPad: {
-    paddingVertical: SPACING.sm,
-  } as TextStyle,
   sectionHeader: {
+    marginBottom: 2,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.black,
+  } as ViewStyle,
+  sectionTitle: {
     fontFamily: FONT.family.graphikMedium,
-    fontSize: FONT.size.body,
+    fontSize: 20,
     fontWeight: '600',
     lineHeight: FONT.lineHeight.normal,
     color: COLORS.textDark,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
-    paddingBottom: SPACING.xs,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.black,
-    marginTop: SPACING.sm,
-  } as TextStyle,
-  sectionHeaderSpaced: {
-    marginTop: SPACING.lg,
   } as TextStyle,
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     minHeight: 44,
+    paddingVertical: SPACING.xxs,
   } as ViewStyle,
   rowText: {
     ...bodyText,
     flex: 1,
     fontSize: FONT.size.body,
     color: COLORS.textDark,
+    lineHeight: 19,
     marginRight: SPACING.sm,
   } as TextStyle,
   rowTextMuted: {
@@ -347,12 +345,15 @@ const styles = StyleSheet.create({
     fontSize: FONT.size.caption,
     color: COLORS.textMuted,
   } as TextStyle,
-  iconButton: {
+  trailing: {
     width: 44,
     height: 44,
     alignItems: 'flex-end',
     justifyContent: 'center',
   } as ViewStyle,
+  emptyText: {
+    paddingVertical: SPACING.sm,
+  } as TextStyle,
   mutedText: {
     ...bodyText,
     fontSize: FONT.size.body,
@@ -361,6 +362,7 @@ const styles = StyleSheet.create({
   linkButton: {
     minHeight: 44,
     justifyContent: 'center',
+    alignSelf: 'flex-start',
   } as ViewStyle,
   linkText: {
     ...bodyText,
@@ -371,18 +373,4 @@ const styles = StyleSheet.create({
   inlineSpinner: {
     marginVertical: SPACING.md,
   } as ViewStyle,
-  doneButton: {
-    height: 46,
-    borderWidth: 1,
-    borderColor: COLORS.black,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  } as ViewStyle,
-  doneButtonText: {
-    ...bodyText,
-    fontSize: FONT.size.body,
-    color: COLORS.black,
-    textAlign: 'center',
-  } as TextStyle,
 });

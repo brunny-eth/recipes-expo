@@ -27,7 +27,7 @@ export async function loadCatalog(force = false): Promise<Map<string, CatalogIte
   if (!force && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.items;
   const items = new Map<string, CatalogItem>();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from('grocery_items').select('key, name, aisle, buy_unit, is_staple, exclude').range(from, from + 999);
+    const { data, error } = await db.from('grocery_items').select('key, name, aisle, buy_unit, is_staple, exclude, grams_per_cup').range(from, from + 999);
     if (error) throw error;
     for (const r of data ?? []) items.set(r.key, r as CatalogItem);
     if (!data || data.length < 1000) break;
@@ -53,7 +53,7 @@ async function loadResolutions(patterns: string[]): Promise<Map<string, Resoluti
 
 type Miss = { pattern: string; line: RecipeLine; amount: number | null; required?: { key: string; buy_unit: BuyUnit } };
 
-type LlmItem = { key: string; name: string; aisle: string; buy_unit: string; qty: number | null; staple?: boolean; exclude?: boolean };
+type LlmItem = { key: string; name: string; aisle: string; buy_unit: string; qty: number | null; staple?: boolean; exclude?: boolean; grams_per_cup?: number | null };
 
 const STOP = new Set(['fresh', 'dried', 'ground', 'large', 'small', 'medium', 'chopped', 'minced', 'sliced', 'whole', 'and', 'the', 'for', 'with']);
 
@@ -110,6 +110,7 @@ function sanitize(it: LlmItem): LlmItem | null {
     qty,
     staple: !!it.staple,
     exclude: !!it.exclude,
+    grams_per_cup: typeof it.grams_per_cup === 'number' && it.grams_per_cup > 0 ? it.grams_per_cup : null,
   };
 }
 
@@ -145,7 +146,8 @@ export async function resolveMisses(misses: Miss[], requestId = 'grocery'): Prom
         return;
       }
       if (!existing) {
-        newItems.set(it.key, { key: it.key, name: it.name, aisle: it.aisle, buy_unit: buyUnit, is_staple: !!it.staple, exclude: !!it.exclude });
+        const volume = ['tsp', 'tbsp', 'cup', 'fl_oz', 'ml', 'l'].includes(buyUnit);
+        newItems.set(it.key, { key: it.key, name: it.name, aisle: it.aisle, buy_unit: buyUnit, is_staple: !!it.staple, exclude: !!it.exclude, grams_per_cup: volume ? it.grams_per_cup ?? null : null });
       }
       resolutions.push({
         pattern: m.pattern,

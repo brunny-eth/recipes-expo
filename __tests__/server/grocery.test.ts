@@ -133,3 +133,41 @@ describe('aggregate', () => {
     expect(items.map((i) => i.key)).toEqual(['apple', 'salmon', 'flour']);
   });
 });
+
+describe('formatQty with a unit preference', () => {
+  it('metric: grams/kg and ml/l, keeping tsp/tbsp for small amounts', () => {
+    expect(formatQty(8, 'oz', 'dairy_eggs', 'metric')).toBe('250 g');
+    expect(formatQty(2, 'lb', 'meat_seafood', 'metric')).toBe('925 g'); // 907 g, rounded up
+    expect(formatQty(3, 'lb', 'meat_seafood', 'metric')).toBe('1 ½ kg'); // 1.36 kg, rounded up
+    expect(formatQty(30, 'oz', 'canned_jarred', 'metric')).toBe('875 g');
+    expect(formatQty(1.5, 'cup', 'pantry', 'metric')).toBe('375 ml');
+    expect(formatQty(5, 'cup', 'pantry', 'metric')).toBe('1 ¼ l');
+    expect(formatQty(2, 'tbsp', 'condiments', 'metric')).toBe('2 tbsp');
+    expect(formatQty(0.5, 'tsp', 'spices', 'metric')).toBe('½ tsp');
+  });
+  it('us: oz/lb and cups even for metric buy units', () => {
+    expect(formatQty(500, 'g', 'pantry', 'us')).toBe('1 ¼ lb'); // 17.6 oz
+    expect(formatQty(250, 'ml', 'pantry', 'us')).toBe('1 ¼ cups');
+    expect(formatQty(100, 'g', 'dairy_eggs', 'us')).toBe('4 oz');
+  });
+  it('counts are unaffected', () => {
+    expect(formatQty(1.33, 'each', 'produce', 'metric')).toBe('2');
+    expect(formatQty(0.25, 'bunch', 'produce', 'us')).toBe('1 bunch');
+  });
+});
+
+describe('formatQty metric solids', () => {
+  it('weighs solids bought by volume when a density is known', () => {
+    expect(formatQty(1.5, 'cup', 'dairy_eggs', 'metric', 227)).toBe('350 g'); // butter, 340.5 g
+    expect(formatQty(3, 'cup', 'pantry', 'metric', 125)).toBe('375 g'); // flour
+    expect(formatQty(4, 'cup', 'pantry', 'metric', 120)).toBe('500 g'); // powdered sugar, 480 g
+    expect(formatQty(10, 'cup', 'pantry', 'metric', 125)).toBe('1 ¼ kg');
+  });
+  it('keeps tsp/tbsp for small amounts and ml for liquids', () => {
+    expect(formatQty(2, 'tbsp', 'pantry', 'metric', 125)).toBe('2 tbsp');
+    expect(formatQty(1.5, 'cup', 'pantry', 'metric', null)).toBe('375 ml');
+  });
+  it('US ignores density', () => {
+    expect(formatQty(1.5, 'cup', 'dairy_eggs', 'us', 227)).toBe('1 ½ cups');
+  });
+});

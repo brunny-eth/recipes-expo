@@ -32,6 +32,8 @@ import {
   FONT,
 } from '@/constants/typography';
 import ScreenHeader from '@/components/ScreenHeader';
+import { setUnitSystem, useUnitSystem } from '@/lib/units';
+import { invalidateGrocery } from '@/hooks/useGrocery';
 import { useRenderCounter } from '@/hooks/useRenderCounter';
 import { useHandleError } from '@/hooks/useHandleError';
 import BottomTabBar from '@/components/BottomTabBar';
@@ -45,6 +47,7 @@ export default function AccountScreen() {
   const handleError = useHandleError();
   const { showSuccess } = useSuccessModal();
   const insets = useSafeAreaInsets();
+  const unitSystem = useUnitSystem();
   const [feedbackMessage, setFeedbackMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -217,6 +220,14 @@ export default function AccountScreen() {
 
         {/* General */}
         <View style={styles.group}>
+          <SettingsRow
+            label="Units"
+            trailing={unitSystem === 'metric' ? 'Metric' : 'US'}
+            onPress={() => {
+              setUnitSystem(unitSystem === 'metric' ? 'us' : 'metric');
+              invalidateGrocery();
+            }}
+          />
           <SettingsRow label="Send Feedback" onPress={handleToggleFeedback} trailing={showFeedbackForm ? '–' : '›'} />
         {/* Animated Feedback Form Section */}
         {showFeedbackForm && (

@@ -5,6 +5,7 @@
  * Anything that changes what's on the list invalidates ['grocery', userId].
  */
 import { useEffect } from 'react';
+import { ensureUnitSystemLoaded, getUnitSystem } from '@/lib/units';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, isApiError } from '@/lib/api';
@@ -18,6 +19,7 @@ import {
   manualIdFromRowId,
   moveKeyToPantry,
   removeRows,
+  addPendingManualRow,
   setRowChecked,
 } from '@/lib/grocery';
 import { legacyPantryNames, LEGACY_STAPLES_ENABLED_KEY, LEGACY_STAPLES_LIST_KEY, migrationFlagKey } from '@/lib/groceryMigration';
@@ -57,7 +59,10 @@ export function useGroceryList() {
   const userId = useUserId();
   return useQuery({
     queryKey: groceryKey(userId),
-    queryFn: ({ signal }) => api<GroceryList>(`/api/grocery/list?${q(userId!)}`, { signal }),
+    queryFn: async ({ signal }) => {
+      await ensureUnitSystemLoaded();
+      return api<GroceryList>(`/api/grocery/list?${q(userId!)}&units=${getUnitSystem()}`, { signal });
+    },
     enabled: !!userId,
     // App returning to the foreground (see lib/queryClient wireAppStateFocus).
     refetchOnWindowFocus: true,
@@ -100,6 +105,12 @@ export function useAddManualItem(opts: GroceryMutationOptions = {}) {
     mutationFn: async (text: string) => {
       if (!userId) throw new Error('Not signed in');
       return api<{ id: string }>('/api/grocery/manual', { method: 'POST', body: { userId, text } });
+    },
+    // Show it immediately (under Other); the server files it in the right aisle on the next fetch.
+    onMutate: async (text) => {
+      const key = groceryKey(userId);
+      await qc.cancelQueries({ queryKey: key });
+      qc.setQueryData<GroceryList>(key, (old) => (old ? addPendingManualRow(old, text) : old));
     },
     onError: (err) => opts.onError?.(groceryErrorMessage(err, "Couldn't add that item. Try again.")),
     onSettled: () => qc.invalidateQueries({ queryKey: groceryKey(userId) }),

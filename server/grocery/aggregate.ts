@@ -18,6 +18,8 @@ export type CatalogItem = {
   buy_unit: BuyUnit;
   is_staple: boolean;
   exclude: boolean;
+  /** Density for solids bought by volume, so metric lists can show grams. Null for liquids. */
+  grams_per_cup?: number | null;
 };
 
 export type Resolution = {
@@ -33,6 +35,7 @@ export type ListItem = {
   aisle: string;
   qty: number | null;
   unit: BuyUnit;
+  gramsPerCup: number | null;
   qtyText: string;
   optional: boolean;
   sources: { recipeId: string; recipeTitle: string; text: string }[];
@@ -105,8 +108,13 @@ const COUNT_LABEL: Record<string, [string, string]> = {
   each: ['', ''], bunch: ['bunch', 'bunches'], head: ['head', 'heads'], clove: ['clove', 'cloves'], package: ['package', 'packages'],
 };
 
-/** Shopping-friendly quantity text. Rounds up: you can't buy 1.3 lemons. */
-export function formatQty(qty: number | null, unit: BuyUnit, aisle: string): string {
+export type UnitSystem = 'us' | 'metric';
+
+/**
+ * Shopping-friendly quantity text. Rounds up: you can't buy 1.3 lemons.
+ * `system` is the user's preference; without it, the item's own unit decides.
+ */
+export function formatQty(qty: number | null, unit: BuyUnit, aisle: string, system?: UnitSystem, gramsPerCup?: number | null): string {
   if (qty === null || !(qty > 0)) return '';
   if (COUNT_UNITS.has(unit)) {
     const n = Math.max(1, Math.ceil(qty - 0.05));
@@ -114,10 +122,16 @@ export function formatQty(qty: number | null, unit: BuyUnit, aisle: string): str
     return one ? `${n} ${n === 1 ? one : many}` : String(n);
   }
   const family = unitFamily(unit);
-  const metric = unit === 'ml' || unit === 'l' || unit === 'g' || unit === 'kg';
+  const metric = system ? system === 'metric' : unit === 'ml' || unit === 'l' || unit === 'g' || unit === 'kg';
   if (family === 'volume') {
     const ml = convert(qty, unit, 'ml')!;
-    if (metric) return ml < 1000 ? `${ceilTo(ml, ml < 100 ? 5 : 25)} ml` : `${formatNumber(ceilTo(ml / 1000, 0.25))} l`;
+    // Metric recipes still use tsp/tbsp for small amounts; from about ¼ cup, solids are
+    // weighed (grams) and liquids measured (ml).
+    if (metric && ml >= 59 && gramsPerCup) {
+      const g = (ml / convert(1, 'cup', 'ml')!) * gramsPerCup;
+      return g < 1000 ? `${ceilTo(g, g < 100 ? 5 : 25)} g` : `${formatNumber(ceilTo(g / 1000, 0.25))} kg`;
+    }
+    if (metric && ml >= 59) return ml < 1000 ? `${ceilTo(ml, ml < 100 ? 5 : 25)} ml` : `${formatNumber(ceilTo(ml / 1000, 0.25))} l`;
     const tsp = convert(qty, unit, 'tsp')!;
     if (tsp < 3) return `${formatNumber(ceilTo(tsp, 0.25))} tsp`;
     const tbsp = tsp / 3;
@@ -144,7 +158,7 @@ export type ResolvedLine = {
 };
 
 /** Merge resolved lines by catalog key; drop excluded and pantry items. */
-export function aggregate(lines: ResolvedLine[], pantry: Set<string>): { items: ListItem[]; hiddenPantry: number } {
+export function aggregate(lines: ResolvedLine[], pantry: Set<string>, system?: UnitSystem): { items: ListItem[]; hiddenPantry: number } {
   const byKey = new Map<string, ListItem>();
   const hidden = new Set<string>();
   for (const l of lines) {
@@ -152,14 +166,14 @@ export function aggregate(lines: ResolvedLine[], pantry: Set<string>): { items: 
     if (pantry.has(l.item.key)) { hidden.add(l.item.key); continue; }
     let it = byKey.get(l.item.key);
     if (!it) {
-      it = { key: l.item.key, name: l.item.name, aisle: l.item.aisle, qty: null, unit: l.item.buy_unit, qtyText: '', optional: true, sources: [] };
+      it = { key: l.item.key, name: l.item.name, aisle: l.item.aisle, qty: null, unit: l.item.buy_unit, gramsPerCup: l.item.grams_per_cup ?? null, qtyText: '', optional: true, sources: [] };
       byKey.set(l.item.key, it);
     }
     if (l.qty !== null) it.qty = (it.qty ?? 0) + l.qty;
     it.optional = it.optional && l.optional;
     it.sources.push(l.source);
   }
-  const items = [...byKey.values()].map((it) => ({ ...it, qtyText: formatQty(it.qty, it.unit, it.aisle) }));
+  const items = [...byKey.values()].map((it) => ({ ...it, qtyText: formatQty(it.qty, it.unit, it.aisle, system, it.gramsPerCup) }));
   items.sort((a, b) => aisleRank(a.aisle) - aisleRank(b.aisle) || a.name.localeCompare(b.name));
   return { items, hiddenPantry: hidden.size };
 }

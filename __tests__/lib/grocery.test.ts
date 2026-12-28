@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  addPendingManualRow,
   buildGroceryShareText,
   countRows,
   displayName,
@@ -153,5 +154,19 @@ describe('legacyPantryNames', () => {
 
   it('uses a per-user flag key', () => {
     expect(migrationFlagKey('u1')).toBe('grocery_v2_migrated:u1');
+  });
+});
+
+describe('addPendingManualRow', () => {
+  it('adds a pending row under Other, creating the section if needed', () => {
+    const empty = { sections: [], hiddenPantryCount: 0, recipes: [] };
+    const a = addPendingManualRow(empty as any, 'paper towels');
+    expect(a.sections).toHaveLength(1);
+    expect(a.sections[0]).toMatchObject({ aisle: 'other', label: 'Other' });
+    expect(a.sections[0].items[0]).toMatchObject({ name: 'paper towels', kind: 'manual', checked: false });
+    expect(a.sections[0].items[0].id.startsWith('manual:pending-')).toBe(true);
+    const b = addPendingManualRow(a, 'foil');
+    expect(b.sections).toHaveLength(1);
+    expect(b.sections[0].items.map((r: { name: string }) => r.name)).toEqual(['paper towels', 'foil']);
   });
 });
