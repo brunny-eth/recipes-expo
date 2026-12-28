@@ -90,6 +90,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import CollapsibleSection from '@/components/CollapsibleSection';
 import IngredientList from '@/components/recipe/IngredientList';
 import ServingScaler from '@/components/recipe/ServingScaler';
+import { invalidateMise, invalidateSaved } from '@/hooks/useSaved';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import WorkingOverlay from '@/components/WorkingOverlay';
 import RecipeFooterButtons from '@/components/recipe/RecipeFooterButtons';
@@ -768,6 +769,7 @@ export default function RecipeSummaryScreen() {
     }
 
     const responseData = await response.json();
+    invalidateSaved(session?.user?.id);
     console.log('[Summary] ✅ PATCH success response:', {
       hasData: !!responseData,
       responseKeys: Object.keys(responseData || {}),
@@ -822,8 +824,10 @@ export default function RecipeSummaryScreen() {
       throw new Error(errorData.error || `Failed to save modified recipe (Status: ${response.status})`);
     }
 
-    return await response.json();
-  }, [session?.access_token]);
+    const saved = await response.json();
+    invalidateSaved(session?.user?.id);
+    return saved;
+  }, [session?.access_token, session?.user?.id]);
 
 
 
@@ -1405,6 +1409,7 @@ export default function RecipeSummaryScreen() {
 
         const saveResult = await saveResponse.json();
         if (!saveResponse.ok) throw new Error(saveResult.error || 'Failed to save modified recipe');
+        invalidateSaved(session?.user?.id);
 
         await track('recipe_saved', {
           recipe_id: recipe.id.toString()
@@ -1444,6 +1449,7 @@ export default function RecipeSummaryScreen() {
       try {
         const { saveRecipe } = require('@/lib/savedRecipes');
         const result = await saveRecipe(recipe.id, folderId);
+        if (result.success) invalidateSaved(session?.user?.id);
         if (result.success) {
           // Track recipe saved event
           console.log('[POSTHOG] Tracking event: recipe_saved', { 
@@ -1479,6 +1485,7 @@ export default function RecipeSummaryScreen() {
       const { unsaveRecipe } = require('@/lib/savedRecipes');
       const success = await unsaveRecipe(recipe.id);
       if (success) {
+        invalidateSaved(session?.user?.id);
         router.replace('/tabs/library' as any);
       } else {
         handleError('Remove Failed', "We couldn't remove the recipe. Please try again.");
@@ -1591,6 +1598,7 @@ export default function RecipeSummaryScreen() {
       });
 
       const miseResult = await miseResponse.json();
+      invalidateMise(session?.user?.id);
       if (miseResponse.status === 409) {
         // Already in Prep: one entry per recipe.
         showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
@@ -1665,8 +1673,7 @@ export default function RecipeSummaryScreen() {
         const errorResult = await response.json();
         throw new Error(errorResult.error || `Update failed (Status: ${response.status})`);
       }
-
-      // Local state updates removed - mise.tsx will fetch fresh data on focus
+      invalidateMise(session?.user?.id);
 
       // Reset modifications state
       setHasModifications(false);
@@ -1769,6 +1776,7 @@ export default function RecipeSummaryScreen() {
           }
 
           const patchData = await patchResponse.json();
+          invalidateSaved(session?.user?.id);
           console.log('[DEBUG] ✅ Successfully patched existing fork');
           
           // ✅ FIX: Refresh local recipe state with server response
@@ -1819,6 +1827,7 @@ export default function RecipeSummaryScreen() {
           }
 
           const forkData = await forkResponse.json();
+          invalidateSaved(session?.user?.id);
           console.log('[DEBUG] ✅ Successfully created fork and updated saved recipe pointer:', forkData.newRecipeId);
           
           // ✅ FIX: Refresh local recipe state with server response
@@ -1865,6 +1874,7 @@ export default function RecipeSummaryScreen() {
         }
 
         const forkData = await forkResponse.json();
+        invalidateSaved(session?.user?.id);
         console.log('[DEBUG] ✅ Successfully created fork for new/explore:', forkData.newRecipeId);
         
         // ✅ FIX: Refresh local recipe state with server response

@@ -12,11 +12,9 @@ import {
   ViewStyle,
   TextStyle,
   TextInput,
-  Modal,
   Keyboard,
 } from 'react-native';
 import FastImage from '@d11/react-native-fast-image';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter, useLocalSearchParams } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -28,74 +26,11 @@ import { useErrorModal } from '@/context/ErrorModalContext';
 import { useSuccessModal } from '@/context/SuccessModalContext';
 import ScreenHeader from '@/components/ScreenHeader';
 import AddNewFolderModal from '@/components/AddNewFolderModal';
-import ConfirmationModal from '@/components/ConfirmationModal';
 import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
-import { useAnalytics } from '@/utils/analytics';
 import { useHandleError } from '@/hooks/useHandleError';
-import { logger } from '@/utils/logger';
+import { SavedFolder, SavedRecipe, filterSavedRecipes } from '@/lib/saved';
+import { invalidateSaved, useFolders, useRefetchOnFocus, useSavedRecipes } from '@/hooks/useSaved';
 
-// Types for folders
-type SavedFolder = {
-  id: number;
-  name: string;
-  color: string;
-  icon: string;
-  display_order: number;
-  recipe_count: number;
-};
-
-// Types for saved recipes
-type SavedRecipe = {
-  id: string;
-  base_recipe_id: number;
-  title_override: string | null;
-  applied_changes: any | null;
-  original_recipe_data: ParsedRecipe | null;
-  processed_recipes_cache: {
-    id: number;
-    recipe_data: ParsedRecipe;
-    source_type: string | null;
-    parent_recipe_id: number | null;
-  } | null;
-  display_order: number;
-};
-
-// Predefined folder colors (9 gradient hues) - Teal/Cyan theme (lighter tones only)
-const FOLDER_COLORS = [
-  '#F0F8F8', // Very light teal mist
-  '#E0F2F1', // Light teal mint
-  '#D1EDE9', // Soft teal cream
-  '#B2DFDB', // Gentle teal
-  '#A7D7D2', // Light medium teal
-  '#9CCFC9', // Soft medium teal
-  '#80CBC4', // Light rich teal
-  '#6BBFB7', // Gentle rich teal
-  '#4DB6AC', // Medium teal (still light)
-];
-
-// Helpers for client-side search (same as in folder-detail.tsx)
-function normalizeForSearch(text: string): string {
-  return text
-    ? text
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .replace(/\s+/g, ' ') // collapse whitespace
-        .trim()
-    : '';
-}
-
-function buildSearchBlob(item: SavedRecipe): string {
-  const data = item.processed_recipes_cache?.recipe_data;
-  if (!data) return '';
-
-  const title = item.title_override || data.title || '';
-  const ingredientNames = (data.ingredientGroups || []).flatMap((group) =>
-    (group.ingredients || []).map((ing) => [ing.name, ing.preparation].filter(Boolean).join(' ')),
-  );
-
-  return normalizeForSearch([title, ...ingredientNames].join(' '));
-}
 
 export default function LibraryScreen() {
   const insets = useSafeAreaInsets();
@@ -106,56 +41,30 @@ export default function LibraryScreen() {
   const { showError } = useErrorModal();
   const { showSuccess } = useSuccessModal();
   const handleError = useHandleError();
-  const { track } = useAnalytics();
-  
-  // Tab state
-  const [selectedTab, setSelectedTab] = useState<'explore' | 'saved'>(
-    params?.tab === 'saved' ? 'saved' : 'explore'
-  );
   
   // Deep link support
   const slug = params?.slug;
 
-  // Keep selected tab in sync with route params even if the screen stays mounted
-  useEffect(() => {
-    if (params?.tab === 'saved') {
-      setSelectedTab('saved');
-    } else if (params?.tab === 'explore') {
-      setSelectedTab('explore');
-    }
-  }, [params?.tab]);
-  
-  // Explore recipes state
-  const [exploreRecipes, setExploreRecipes] = useState<ParsedRecipe[]>([]);
-  const [isExploreLoading, setIsExploreLoading] = useState(true);
-  const [exploreError, setExploreError] = useState<string | null>(null);
   const [imageErrors, setImageErrors] = useState<{ [key: string]: boolean }>({});
   const [refreshing, setRefreshing] = useState(false);
-  
-  // Saved folders state
-  const [savedFolders, setSavedFolders] = useState<SavedFolder[]>([]);
-  const [isSavedLoading, setIsSavedLoading] = useState(true);
-  const [savedError, setSavedError] = useState<string | null>(null);
+
+  // Folders and saved recipes (search): cached, refreshed in the background
+  const userId = session?.user?.id ?? null;
+  const foldersQuery = useFolders();
+  const savedRecipesQuery = useSavedRecipes();
+  const savedFolders = foldersQuery.data ?? [];
+  const savedRecipes = savedRecipesQuery.data ?? [];
+  const isSavedLoading = foldersQuery.isPending && !!userId;
+  const savedError = foldersQuery.isError && !foldersQuery.data ? 'Failed to load saved folders. Please try again.' : null;
   
   // Search state for saved recipes
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
-  const [savedRecipes, setSavedRecipes] = useState<SavedRecipe[]>([]);
-  const [isSearchingRecipes, setIsSearchingRecipes] = useState(false);
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [isNavigating, setIsNavigating] = useState(false); // Prevent flicker during navigation
   
   // Add new folder modal state
   const [showAddFolderModal, setShowAddFolderModal] = useState(false);
-  
-  // Confirmation modal state
-  const [showDeleteFolderModal, setShowDeleteFolderModal] = useState(false);
-  const [folderToDelete, setFolderToDelete] = useState<SavedFolder | null>(null);
-
-  // Color picker modal state
-  const [showColorPickerModal, setShowColorPickerModal] = useState(false);
-  const [folderToEdit, setFolderToEdit] = useState<SavedFolder | null>(null);
-  const [isUpdatingColor, setIsUpdatingColor] = useState(false);
   
   // Deep link shared folder state
   const [sharedFolderData, setSharedFolderData] = useState<any>(null);
@@ -191,20 +100,10 @@ export default function LibraryScreen() {
     setSearchQuery('');
   }, []);
 
-  // Build indexed list for search
-  const indexedRecipes = useMemo(() => {
-    return savedRecipes.map((r) => ({ recipe: r, blob: buildSearchBlob(r) }));
-  }, [savedRecipes]);
-
-  // Filtered recipes based on query
-  const filteredRecipes = useMemo(() => {
-    const q = normalizeForSearch(debouncedSearchQuery);
-    if (!q) return savedRecipes;
-    const tokens = q.split(' ').filter(Boolean);
-    return indexedRecipes
-      .filter((ir) => tokens.every((t) => ir.blob.includes(t)))
-      .map((ir) => ir.recipe);
-  }, [debouncedSearchQuery, savedRecipes, indexedRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterSavedRecipes(savedRecipes, debouncedSearchQuery),
+    [debouncedSearchQuery, savedRecipes],
+  );
 
   // Fetch shared folder data by slug
   const fetchSharedFolder = useCallback(async (slug: string) => {
@@ -245,9 +144,6 @@ export default function LibraryScreen() {
       // Set the shared folder data (API returns folder data directly)
       setSharedFolderData(data);
       
-      // Switch to saved tab to show the shared folder
-      setSelectedTab('saved');
-      
       console.log('[Library] Fetch state transition: completed successfully');
       
     } catch (error) {
@@ -261,225 +157,6 @@ export default function LibraryScreen() {
       console.log('[Library] Fetch state transition: loading finished');
     }
   }, [handleError, fetchedSlugs]);
-
-  // Update folder color
-  const updateFolderColor = useCallback(async (folderId: number, newColor: string) => {
-    if (!session?.user) return;
-    
-    setIsUpdatingColor(true);
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/folders/${folderId}`, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ 
-          userId: session.user.id,
-          color: newColor 
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to update folder color');
-      }
-
-      // Update local state
-      setSavedFolders(prev => 
-        prev.map(folder => 
-          folder.id === folderId 
-            ? { ...folder, color: newColor }
-            : folder
-        )
-      );
-
-    } catch (error) {
-      logger.error('Folder color update error', {
-        scope: 'library',
-        folder_id: folderId,
-        error: error instanceof Error ? error.message : String(error),
-        user_id: session?.user?.id,
-      });
-      handleError('Error', error);
-    } finally {
-      setIsUpdatingColor(false);
-      setFolderToEdit(null);
-    }
-  }, [session, showError, track]);
-
-
-  // Load cached explore recipes (keeping existing explore logic)
-  const loadCachedExploreRecipes = useCallback(async (): Promise<{ recipes: ParsedRecipe[] | null; shouldFetch: boolean }> => {
-    try {
-      const [lastFetchedStr, cachedRecipesStr] = await Promise.all([
-        AsyncStorage.getItem('libraryExploreLastFetched'),
-        AsyncStorage.getItem('libraryExploreRecipes')
-      ]);
-
-      if (!lastFetchedStr || !cachedRecipesStr) {
-        return { recipes: null, shouldFetch: true };
-      }
-
-      const lastFetched = parseInt(lastFetchedStr, 10);
-      const now = Date.now();
-      const sixHours = 6 * 60 * 60 * 1000; // 6 hours in milliseconds  
-      const timeSinceLastFetch = now - lastFetched;
-
-      if (timeSinceLastFetch >= sixHours) {
-        return { recipes: null, shouldFetch: true };
-      }
-
-      const recipes = JSON.parse(cachedRecipesStr) as ParsedRecipe[];
-      const hoursLeft = Math.round((sixHours - timeSinceLastFetch) / (60 * 60 * 1000) * 10) / 10;
-      
-      if (!recipes || recipes.length === 0) {
-        return { recipes: null, shouldFetch: true };
-      }
-
-      return { recipes, shouldFetch: false };
-    } catch (error) {
-      console.error('[LibraryScreen] Error loading cached recipes:', error);
-      return { recipes: null, shouldFetch: true };
-    }
-  }, []);
-
-  // Fetch explore recipes from API (using the working API endpoint)
-  const fetchExploreRecipesFromAPI = useCallback(async (isRefresh: boolean = false) => {
-    const startTime = performance.now();
-    
-    const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-    if (!backendUrl) {
-      logger.error('API config error', {
-        scope: 'library',
-        screen: 'LibraryScreen', 
-        error: 'EXPO_PUBLIC_API_URL not set',
-        user_id: session?.user?.id,
-      });
-      setExploreError('API configuration error. Please check your environment variables.');
-      if (!isRefresh) {
-        setIsExploreLoading(false);
-      }
-      return;
-    }
-
-    // Only show full-screen loading indicator if it's not a refresh
-    if (!isRefresh) {
-      setIsExploreLoading(true);
-    }
-    setExploreError(null);
-    
-    try {
-      const apiUrl = `${backendUrl}/api/recipes/explore-random`;
-      
-      const response = await fetch(apiUrl);
-      if (!response.ok) {
-        throw new Error(`Failed to fetch explore recipes: ${response.statusText}`);
-      }
-
-      const recipes = await response.json();
-      
-      setExploreRecipes(recipes || []);
-      
-      // Cache the results using library-specific keys
-      const now = Date.now().toString();
-      await Promise.all([
-        AsyncStorage.setItem('libraryExploreLastFetched', now),
-        AsyncStorage.setItem('libraryExploreRecipes', JSON.stringify(recipes || []))
-      ]);
-      
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to load explore recipes';
-      logger.error('Fetch explore recipes error', {
-        scope: 'library',
-        screen: 'LibraryScreen', 
-        error: errorMessage,
-        user_id: session?.user?.id,
-      });
-      setExploreError(errorMessage);
-    } finally {
-      // Only hide full-screen loading indicator if it was shown
-      if (!isRefresh) {
-        setIsExploreLoading(false);
-      }
-    }
-  }, []);
-
-  // Fetch explore recipes (keeping existing explore logic)
-  const fetchExploreRecipes = useCallback(async () => {
-    const { recipes: cachedRecipes, shouldFetch } = await loadCachedExploreRecipes();
-    
-    if (cachedRecipes && !shouldFetch) {
-      setExploreRecipes(cachedRecipes);
-      setIsExploreLoading(false);
-      return;
-    }
-
-    await fetchExploreRecipesFromAPI(false); // false = not a refresh, show full loading
-  }, [loadCachedExploreRecipes, fetchExploreRecipesFromAPI]);
-
-  // Fetch saved folders
-  const fetchSavedFolders = useCallback(async () => {
-    if (!session?.user) {
-      setIsSavedLoading(false);
-      setSavedFolders([]);
-      return;
-    }
-
-    setIsSavedLoading(true);
-    setSavedError(null);
-    
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/folders?userId=${session.user.id}`);
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const { folders } = await response.json();
-      setSavedFolders(folders || []);
-      
-    } catch (err) {
-      logger.error('Fetch saved folders error', {
-        scope: 'library',
-        screen: 'LibraryScreen', 
-        error: 'Failed to load saved folders',
-        user_id: session?.user?.id,
-      });
-      setSavedError('Failed to load saved folders. Please try again.');
-    } finally {
-      setIsSavedLoading(false);
-    }
-  }, [session?.user]);
-
-  // Fetch all saved recipes for search functionality
-  const fetchAllSavedRecipes = useCallback(async () => {
-    if (!session?.user) {
-      setSavedRecipes([]);
-      return;
-    }
-
-    setIsSearchingRecipes(true);
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/recipes?userId=${session.user.id}`);
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const { recipes } = await response.json();
-      const validRecipes = (recipes as SavedRecipe[]) || [];
-      setSavedRecipes(validRecipes);
-      
-    } catch (err) {
-      console.error('[LibraryScreen] Error fetching saved recipes for search:', err);
-      // Don't show error to user for search functionality
-    } finally {
-      setIsSearchingRecipes(false);
-    }
-  }, [session?.user]);
 
   // Duplicate shared folder for the current user
   const duplicateSharedFolder = useCallback(async (slug: string) => {
@@ -527,8 +204,8 @@ export default function LibraryScreen() {
 
       setDuplicationSuccess(true);
       
-      // Refresh the saved folders to show the new folder
-      await fetchSavedFolders();
+      // Show the new folder
+      await invalidateSaved(session.user.id);
       
       // Clear shared folder data to return to normal library view
       setSharedFolderData(null);
@@ -547,7 +224,7 @@ export default function LibraryScreen() {
     } finally {
       setIsDuplicatingFolder(false);
     }
-  }, [session, handleError, fetchSavedFolders]);
+  }, [session, handleError]);
 
   // Handle deep link slug loading and clearing
   useEffect(() => {
@@ -568,49 +245,27 @@ export default function LibraryScreen() {
     }
   }, [slug, sharedFolderData, isLoadingSharedFolder]); // Added sharedFolderData to detect when it needs clearing
 
-  // Load data on focus (Saved only)
+  // Changes made elsewhere (saves, moves, renames) show up when returning here
+  useRefetchOnFocus(foldersQuery, savedRecipesQuery);
   useFocusEffect(
     useCallback(() => {
-      fetchSavedFolders();
-      fetchAllSavedRecipes(); // Also fetch recipes for search
       setIsNavigating(false); // Reset navigation state when returning to screen
-    }, [fetchSavedFolders, fetchAllSavedRecipes])
+    }, [])
   );
 
-  // Handle refresh
+  // Pull to refresh
+  const refetchFolders = foldersQuery.refetch;
+  const refetchSavedRecipes = savedRecipesQuery.refetch;
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    
-    if (selectedTab === 'explore') {
-      setExploreError(null);
-      await fetchExploreRecipesFromAPI(true); // true = is a refresh, don't show full loading
-    } else {
-      await fetchSavedFolders();
-    }
-    
-    // Ensure minimum refresh duration for smooth UX
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await Promise.all([refetchFolders(), refetchSavedRecipes()]);
     setRefreshing(false);
-  }, [selectedTab, fetchExploreRecipesFromAPI, fetchSavedFolders]);
+  }, [refetchFolders, refetchSavedRecipes]);
 
   // Navigate to recipe
   const navigateToRecipe = useCallback(async (recipe: ParsedRecipe) => {
     // Set navigating state to prevent flicker
     setIsNavigating(true);
-
-    // Track input mode selection if user is on explore tab
-    if (selectedTab === 'explore') {
-      try {
-        await track('input_mode_selected', { input_type: 'explore' });
-      } catch (error) {
-        logger.error('Track explore recipe selection error', {
-          scope: 'library',
-          screen: 'LibraryScreen',
-          error: error instanceof Error ? error.message : String(error),
-          user_id: session?.user?.id,
-        });
-      }
-    }
 
     router.push({
       pathname: '/recipe/summary',
@@ -619,7 +274,7 @@ export default function LibraryScreen() {
         entryPoint: 'library',
       },
     });
-  }, [router, selectedTab, track]);
+  }, [router]);
 
   // Navigate to folder
   const navigateToFolder = useCallback((folder: SavedFolder) => {
@@ -632,101 +287,10 @@ export default function LibraryScreen() {
     });
   }, [router]);
 
-  // Handle delete folder
-  const handleDeleteFolder = useCallback((folder: SavedFolder) => {
-    if (!session?.user) return;
-
-    if (folder.recipe_count > 0) {
-      setFolderToDelete(folder);
-      setShowDeleteFolderModal(true);
-      return;
-    }
-
-    setFolderToDelete(folder);
-    setShowDeleteFolderModal(true);
-  }, [session?.user]);
-
-  const confirmDeleteFolder = useCallback(async () => {
-    if (!folderToDelete || !session?.user) return;
-    
-    setIsSavedLoading(true);
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/folders/${folderToDelete.id}`, {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ userId: session.user.id }),
-      });
-
-      if (!response.ok) {
-        logger.error('Delete folder error', {
-          scope: 'library',
-          screen: 'LibraryScreen', 
-          folder_id: folderToDelete?.id, 
-          error: response.statusText,
-          user_id: session?.user?.id,
-        });
-        setSavedError('Failed to delete folder. Please try again.');
-      } else {
-        setSavedFolders(prev => prev.filter(f => f.id !== folderToDelete.id));
-      }
-    } catch (error) {
-      logger.error('Unexpected delete folder error', {
-        scope: 'library',
-        screen: 'LibraryScreen', 
-        folder_id: folderToDelete?.id, 
-        error: error instanceof Error ? error.message : String(error),
-        user_id: session?.user?.id,
-      });
-      setSavedError('Failed to delete folder. Please try again.');
-    } finally {
-      setIsSavedLoading(false);
-      setShowDeleteFolderModal(false);
-      setFolderToDelete(null);
-    }
-  }, [folderToDelete, session?.user]);
-
-
-
   // Handle image error
   const handleImageError = useCallback((recipeId: number) => {
     setImageErrors(prev => ({ ...prev, [recipeId]: true }));
   }, []);
-
-  // Render explore recipe item - using original explore styling
-  const renderExploreItem = useCallback(({ item }: { item: ParsedRecipe }) => {
-    const imageUrl = item.image || item.thumbnailUrl;
-    const itemId = (item.id as number).toString();
-    const hasImageError = imageErrors[itemId];
-
-    return (
-      <TouchableOpacity
-        style={styles.exploreCard}
-        onPress={() => navigateToRecipe(item)}
-      >
-        {/* Left half - Image */}
-        <View style={styles.imageContainer}>
-          {imageUrl && !hasImageError ? (
-            <FastImage
-              source={{ uri: imageUrl }}
-              style={styles.exploreCardImage}
-              onLoad={() => {}}
-              onError={() => handleImageError(item.id || 0)}
-            />
-          ) : null}
-        </View>
-        
-        {/* Right half - Recipe title */}
-        <View style={styles.titleContainer}>
-          <Text style={styles.exploreCardTitle} numberOfLines={3}>
-            {item.title}
-          </Text>
-        </View>
-      </TouchableOpacity>
-    );
-  }, [navigateToRecipe, handleImageError, imageErrors]);
 
   // Render folder item
   const renderFolderItem = useCallback(({ item, index }: { item: SavedFolder; index: number }) => (
@@ -791,61 +355,6 @@ export default function LibraryScreen() {
     );
   }, [navigateToRecipe, handleImageError, imageErrors]);
 
-  // Render explore content
-  const renderExploreContent = () => {
-    if (isExploreLoading) {
-      return (
-        <ActivityIndicator
-          style={styles.centered}
-          size="large"
-          color="black"
-        />
-      );
-    }
-
-    if (exploreError) {
-      return (
-        <View style={styles.emptyContainer}>
-          <MaterialCommunityIcons
-            name="alert-circle-outline"
-            size={48}
-            color={COLORS.lightGray}
-          />
-          <Text style={styles.emptyText}>Couldn&apos;t load explore recipes</Text>
-          <Text style={styles.emptySubtext}>{exploreError}</Text>
-          <TouchableOpacity
-            style={styles.retryButton}
-            onPress={fetchExploreRecipes}
-          >
-            <Text style={styles.retryButtonText}>Try Again</Text>
-          </TouchableOpacity>
-        </View>
-      );
-    }
-
-    return (
-      <FlatList
-        data={exploreRecipes}
-        renderItem={renderExploreItem}
-        keyExtractor={(item) => `explore-${(item.id as number).toString()}`}
-        contentContainerStyle={styles.listContent}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={handleRefresh}
-            colors={[COLORS.primary]}
-            tintColor={COLORS.primary}
-          />
-        }
-        initialNumToRender={10}
-        windowSize={21}
-        maxToRenderPerBatch={10}
-        updateCellsBatchingPeriod={50}
-        removeClippedSubviews={true}
-      />
-    );
-  };
-
   // Render saved content
   const renderSavedContent = () => {
     // Show loading for shared folder
@@ -870,7 +379,7 @@ export default function LibraryScreen() {
             size={48}
             color={COLORS.lightGray}
           />
-          <Text style={styles.emptyText}>Couldn't load shared folder</Text>
+          <Text style={styles.emptyText}>Couldn&apos;t load shared folder</Text>
           <Text style={styles.emptySubtext}>{sharedFolderError}</Text>
           <TouchableOpacity
             style={styles.retryButton}
@@ -1018,7 +527,7 @@ export default function LibraryScreen() {
           <Text style={styles.emptySubtext}>{savedError}</Text>
           <TouchableOpacity
             style={styles.retryButton}
-            onPress={fetchSavedFolders}
+            onPress={() => refetchFolders()}
           >
             <Text style={styles.retryButtonText}>Try Again</Text>
           </TouchableOpacity>
@@ -1184,102 +693,9 @@ export default function LibraryScreen() {
       <AddNewFolderModal
         visible={showAddFolderModal}
         onClose={() => setShowAddFolderModal(false)}
-        onFolderCreated={fetchSavedFolders}
+        onFolderCreated={() => {}}
       />
 
-      {/* Delete Folder Confirmation Modal */}
-      {folderToDelete && (
-        <ConfirmationModal
-          visible={showDeleteFolderModal}
-          title={"Delete Folder"}
-          message={`Are you sure? You'll be removing ${folderToDelete.recipe_count} recipe${folderToDelete.recipe_count !== 1 ? 's' : ''} from your saved folders.`}
-          confirmLabel={"Delete"}
-          cancelLabel={"Cancel"}
-          onConfirm={confirmDeleteFolder}
-          onCancel={() => {
-            setShowDeleteFolderModal(false);
-            setFolderToDelete(null);
-          }}
-          destructive={true}
-        />
-      )}
-
-             {/* Color Picker Modal */}
-       {folderToEdit && (
-         <Modal
-           visible={showColorPickerModal}
-           transparent={true}
-           animationType="fade"
-           onRequestClose={() => setShowColorPickerModal(false)}
-         >
-           <TouchableOpacity 
-             style={styles.modalOverlay} 
-             activeOpacity={1}
-             onPress={() => setShowColorPickerModal(false)}
-           >
-             <TouchableOpacity 
-               style={styles.colorPickerContainer}
-               activeOpacity={1}
-               onPress={(e) => e.stopPropagation()}
-             >
-               <Text style={styles.colorPickerTitle}>
-                 Choose a color for &quot;{folderToEdit.name}&quot;
-               </Text>
-               
-               <View style={styles.colorGrid}>
-                 <View style={styles.colorRow}>
-                   {FOLDER_COLORS.slice(0, 3).map((color, index) => (
-                     <TouchableOpacity
-                       key={index}
-                       style={[
-                         styles.colorSquare,
-                         { backgroundColor: color },
-                         folderToEdit.color === color && styles.selectedColorSquare
-                       ]}
-                       onPress={() => {
-                         updateFolderColor(folderToEdit.id, color);
-                         setShowColorPickerModal(false);
-                       }}
-                     />
-                   ))}
-                 </View>
-                 <View style={styles.colorRow}>
-                   {FOLDER_COLORS.slice(3, 6).map((color, index) => (
-                     <TouchableOpacity
-                       key={index + 3}
-                       style={[
-                         styles.colorSquare,
-                         { backgroundColor: color },
-                         folderToEdit.color === color && styles.selectedColorSquare
-                       ]}
-                       onPress={() => {
-                         updateFolderColor(folderToEdit.id, color);
-                         setShowColorPickerModal(false);
-                       }}
-                     />
-                   ))}
-                 </View>
-                 <View style={styles.colorRow}>
-                   {FOLDER_COLORS.slice(6, 9).map((color, index) => (
-                     <TouchableOpacity
-                       key={index + 6}
-                       style={[
-                         styles.colorSquare,
-                         { backgroundColor: color },
-                         folderToEdit.color === color && styles.selectedColorSquare
-                       ]}
-                       onPress={() => {
-                         updateFolderColor(folderToEdit.id, color);
-                         setShowColorPickerModal(false);
-                       }}
-                     />
-                   ))}
-                 </View>
-               </View>
-             </TouchableOpacity>
-           </TouchableOpacity>
-         </Modal>
-       )}
     </View>
   );
 }

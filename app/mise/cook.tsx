@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FolderPickerModal from '@/components/FolderPickerModal';
+import { fetchMiseRecipesFresh, invalidateMise, invalidateSaved } from '@/hooks/useSaved';
 import {
   View,
   Text,
@@ -421,19 +422,8 @@ export default function CookScreen() {
             throw new Error('API configuration error: EXPO_PUBLIC_API_URL is not defined.');
           }
           
-          const headers = {
-            'Authorization': `Bearer ${session.access_token}`,
-            'Content-Type': 'application/json',
-          };
-          
-          const response = await fetch(`${backendUrl}/api/mise/recipes?userId=${session.user.id}`, { headers });
-          
-          if (!response.ok) {
-            throw new Error(`Failed to fetch mise recipes: ${response.statusText}`);
-          }
-          
-          const recipesData = await response.json();
-          const miseRecipes = recipesData?.recipes || [];
+          // Same request as the Prep tab; refreshes its cached list too.
+          const miseRecipes: any[] = await fetchMiseRecipesFresh(session.user.id);
           
           if (miseRecipes.length === 0) {
             setRecipes([]); // Clear local recipes if none fetched
@@ -692,6 +682,7 @@ export default function CookScreen() {
         }
 
         const patchData = await patchResponse.json();
+        invalidateSaved(session?.user?.id);
         
         // Optimistic save: only update baseline, keep current steps as-is
         if (patchData.recipe?.recipe_data) {
@@ -782,6 +773,7 @@ export default function CookScreen() {
             const errorData = await saveResponse.json();
             throw new Error(errorData.error || `Failed to create fork: ${saveResponse.statusText}`);
           }
+          invalidateSaved(session?.user?.id);
 
           const saveResult = await saveResponse.json();
           const newRecipeId = saveResult.recipe?.id;
@@ -841,6 +833,7 @@ export default function CookScreen() {
                 console.warn('[Cook] Failed to update mise pointer, but fork was created successfully');
               } else {
                 console.log('[CTX] updateMiseRecipe', { miseId, newOriginalRecipeId: newRecipeId });
+                invalidateMise(session?.user?.id);
               }
             } catch (error) {
               console.warn('[Cook] Error updating mise pointer:', error);
@@ -1697,6 +1690,7 @@ export default function CookScreen() {
                 const errorData = await saveResponse.json();
                 throw new Error(errorData.error || `Failed to create fork: ${saveResponse.statusText}`);
               }
+              invalidateSaved(session?.user?.id);
 
               const saveResult = await saveResponse.json();
               const newRecipeId = saveResult.recipe?.id;
@@ -1771,6 +1765,7 @@ export default function CookScreen() {
                     console.warn('[Cook] Failed to update mise pointer, but fork was created successfully');
                   } else {
                     console.log('[CTX] updateMiseRecipe', { miseId, newOriginalRecipeId: newRecipeId });
+                    invalidateMise(session?.user?.id);
                   }
                 } catch (error) {
                   console.warn('[Cook] Error updating mise pointer:', error);

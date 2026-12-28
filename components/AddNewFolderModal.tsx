@@ -14,6 +14,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS } from '@/constants/theme';
 import { bodyStrongText, bodyText, FONT, screenTitleText } from '@/constants/typography';
 import { supabase } from '@/lib/supabaseClient';
+import { invalidateSaved } from '@/hooks/useSaved';
 import { useAuth } from '@/context/AuthContext';
 
 interface AddNewFolderModalProps {
@@ -91,6 +92,7 @@ export default function AddNewFolderModal({
       console.log('AddNewFolderModal: Folder created successfully');
       setFolderName('');
       setError(null);
+      invalidateSaved(session?.user?.id);
       onFolderCreated(); // Refresh the parent component
       onClose();
     } catch (err) {

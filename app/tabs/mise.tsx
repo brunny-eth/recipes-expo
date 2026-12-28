@@ -43,28 +43,12 @@ import GroceryListSection from '@/components/GroceryListSection';
 import { invalidateGrocery, useGroceryList, usePantryInit } from '@/hooks/useGrocery';
 import { countRows } from '@/lib/grocery';
 import FolderPickerModal from '@/components/FolderPickerModal';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import { MiseRecipe, cookSessionOutOfDate } from '@/lib/mise';
+import { invalidateMise, invalidateSaved, miseKey, useMiseRecipes, useRefetchOnFocus } from '@/hooks/useSaved';
 
-// Cache removed - always fetch fresh data for consistency
 
-// Types matching the mise database structure
-type MiseRecipe = {
-  id: string;
-  title_override: string | null;
-  planned_date: string | null;
-  prepared_recipe_data: ParsedRecipe;
-  original_recipe_data: ParsedRecipe | null; // Original recipe data for consistent scaling
-  final_yield: number;
-  applied_changes: any | null;
-  is_completed: boolean;
-  created_at: string;
-  updated_at: string;
-  // Local modifications for non-persistent changes
-  local_modifications?: {
-    scaleFactor?: number;
-    appliedChanges?: any[];
-    modified_recipe_data?: ParsedRecipe;
-  };
-};
 
 export default function MiseScreen() {
   const insets = useSafeAreaInsets();
@@ -76,23 +60,17 @@ export default function MiseScreen() {
   const handleError = useHandleError();
   const { track } = useAnalytics();
   const { hasResumableSession, state: cookingState, invalidateSession, initializeSessions, selectMiseRecipe } = useCooking();
-  const [miseRecipes, setMiseRecipes] = useState<MiseRecipe[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [pantryVisible, setPantryVisible] = useState(false);
 
   // Folder picker modal state
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [selectedRecipeForFolder, setSelectedRecipeForFolder] = useState<MiseRecipe | null>(null);
 
-  // Removed caching strategy - always fetch fresh data for consistency
 
 
   // Prep ScrollView ref + Groceries offset, for scrolling the add-item input into view
   const scrollRef = useRef<ScrollView>(null);
   const groceriesY = useRef(0);
-  const hasLoadedOnceRef = useRef(false);
-  const focusedOnceRef = useRef(false);
 
   // One-time move of on-device pantry/manual items to the server
   usePantryInit();
@@ -108,273 +86,58 @@ export default function MiseScreen() {
     }
   }, [hasGroceryRows]);
 
-  const fetchMiseDataFromAPI = useCallback(async () => {
-    const startTime = performance.now();
+  const userId = session?.user?.id ?? null;
+  const qc = useQueryClient();
+  const miseQuery = useMiseRecipes();
+  const miseRecipes = miseQuery.data ?? [];
+  const isLoading = miseQuery.isPending && !!userId;
+  const error = miseQuery.isError && !miseQuery.data ? "We couldn't load your Prep list. Please try again." : null;
+  // Recipes may have been added or edited on other screens.
+  useRefetchOnFocus(miseQuery);
 
-    if (!session?.user) {
-      console.warn('[MiseScreen] No user session found. Skipping fetch.');
-      setIsLoading(false);
-      setMiseRecipes([]);
-      setError('Please log in to access your prep station.');
-      return;
+  // A cook session that no longer matches the Prep list (recipes added, removed or edited) starts over.
+  const cookingStateRef = useRef(cookingState);
+  cookingStateRef.current = cookingState;
+  useEffect(() => {
+    if (!miseQuery.data) return;
+    const active = cookingStateRef.current.activeRecipes;
+    if (cookSessionOutOfDate(active, miseQuery.data)) {
+      logger.info('Mise cooking session invalidated', { scope: 'mise', user_id: userId });
+      invalidateSession();
     }
+  }, [miseQuery.data, invalidateSession, userId]);
 
-    // Full-screen spinner only on the first load; later focus refreshes are silent.
-    if (!hasLoadedOnceRef.current) setIsLoading(true);
-    setError(null);
-
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      if (!backendUrl) {
-        throw new Error('API configuration error. Please check your environment variables.');
-      }
-
-      const headers = {
-        'Authorization': `Bearer ${session.access_token}`,
-        'Content-Type': 'application/json',
-      };
-
-      const recipesResponse = await fetch(`${backendUrl}/api/mise/recipes?userId=${session.user.id}`, { headers });
-
-      if (!recipesResponse.ok) {
-        throw new Error(`Failed to fetch mise recipes: ${recipesResponse.statusText}`);
-      }
-
-      const recipesData = await recipesResponse.json();
-
-      const fetchedRecipes = recipesData?.recipes || [];
-
-      setMiseRecipes(fetchedRecipes);
-
-
-      // Check if cooking session needs invalidation due to recipe changes or modifications
-      if (cookingState.activeRecipes.length > 0) {
-        const currentRecipeIds = cookingState.activeRecipes.map((r: any) => r.recipeId).sort();
-        const freshRecipeIds = fetchedRecipes.map((r: any) => String(r.id)).sort();
-        console.log('[CTX] Checking for recipe changes:', { currentRecipeIds, freshRecipeIds });
-        
-        // Check if recipe IDs changed (added/removed recipes)  
-        const lengthChanged = currentRecipeIds.length !== freshRecipeIds.length;
-        const orderChanged = !currentRecipeIds.every((id: string, index: number) => id === freshRecipeIds[index]);
-        const idsChanged = lengthChanged || orderChanged;
-        
-        // Check if recipe content changed (serving size, ingredients, etc.)
-        let recipeContentChanged = false;
-        if (!idsChanged && currentRecipeIds.length > 0) {
-          // Compare recipe content for existing recipes
-          for (const freshRecipe of fetchedRecipes) {
-            const freshId = String(freshRecipe.id);
-            const currentRecipe = cookingState.activeRecipes.find(r => r.recipeId === freshId);
-            
-            if (currentRecipe && currentRecipe.recipe) {
-              const freshData = freshRecipe.prepared_recipe_data || freshRecipe.original_recipe_data;
-              const currentData = currentRecipe.recipe;
-              
-              // Compare key fields that indicate recipe modifications
-              const freshTitle = freshRecipe.title_override || freshData?.title;
-              const currentTitle = currentData.title;
-              const freshYield = freshData?.recipeYield;
-              const currentYield = currentData.recipeYield;
-              const freshIngredientsCount = freshData?.ingredientGroups?.reduce((sum: number, group: any) => 
-                sum + (group.ingredients?.length || 0), 0) || 0;
-              const currentIngredientsCount = currentData.ingredientGroups?.reduce((sum: number, group: any) => 
-                sum + (group.ingredients?.length || 0), 0) || 0;
-              const freshInstructionsCount = freshData?.instructions?.length || 0;
-              const currentInstructionsCount = currentData.instructions?.length || 0;
-              
-              // Compare ingredient content (not just count) - detect bacon → turkey bacon changes
-              let ingredientContentChanged = false;
-              if (freshIngredientsCount === currentIngredientsCount && freshIngredientsCount > 0) {
-                // Create simplified ingredient signatures for comparison
-                const getFlatIngredients = (ingredientGroups: any[]) => {
-                  return ingredientGroups?.flatMap(group => 
-                    group.ingredients?.map((ing: any) => ({
-                      name: ing.name?.toLowerCase().trim(),
-                      amount: ing.amount,
-                      unit: ing.unit?.toLowerCase().trim(),
-                      preparation: ing.preparation?.toLowerCase().trim()
-                    })) || []
-                  ) || [];
-                };
-                
-                const freshIngredients = getFlatIngredients(freshData?.ingredientGroups || []);
-                const currentIngredients = getFlatIngredients(currentData.ingredientGroups || []);
-                
-                // Compare ingredient signatures
-                if (freshIngredients.length === currentIngredients.length) {
-                  for (let i = 0; i < freshIngredients.length; i++) {
-                    const fresh = freshIngredients[i];
-                    const current = currentIngredients[i];
-                    
-                    if (fresh.name !== current.name ||
-                        fresh.amount !== current.amount ||
-                        fresh.unit !== current.unit ||
-                        fresh.preparation !== current.preparation) {
-                      console.log('[MiseScreen] 🥓 Ingredient content changed:', {
-                        index: i,
-                        fresh: fresh,
-                        current: current
-                      });
-                      ingredientContentChanged = true;
-                      break;
-                    }
-                  }
-                }
-              }
-              
-              if (freshTitle !== currentTitle ||
-                  freshYield !== currentYield ||
-                  freshIngredientsCount !== currentIngredientsCount ||
-                  freshInstructionsCount !== currentInstructionsCount ||
-                  ingredientContentChanged) {
-                recipeContentChanged = true;
-                break;
-              }
-            }
-          }
-        }
-        
-        if (idsChanged || recipeContentChanged) {
-          logger.info('Mise cooking session invalidated', {
-            scope: 'mise',
-            ids_changed: idsChanged,
-            recipe_content_changed: recipeContentChanged,
-            current_recipes_count: currentRecipeIds.length,
-            fresh_recipes_count: freshRecipeIds.length,
-            user_id: session?.user?.id,
-          });
-          console.log('[CTX] Invalidating cooking session due to recipe changes');
-          invalidateSession();
-        }
-      }
-
-      // Cache removed - always fetch fresh data for consistency
-
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to load prep station data';
-      console.error('[MiseScreen] Error fetching mise data:', err);
-      setError(errorMessage);
-    } finally {
-      setIsLoading(false);
-      hasLoadedOnceRef.current = true;
-      const totalTime = performance.now() - startTime;
-      logger.info('Mise data fetch performance', {
-        scope: 'mise',
-        duration: totalTime,
-        user_id: session?.user?.id,
-        success: !error,
-      });
-    }
-  }, []); // Remove dependencies to prevent infinite re-renders
-
-  // Simplified - always fetch fresh data from API
-  const fetchMiseData = useCallback(async () => {
-    await fetchMiseDataFromAPI();
-  }, [fetchMiseDataFromAPI]);
-
+  // The grocery query fetches on mount; refresh it on later visits.
+  const focusedOnceRef = useRef(false);
   useFocusEffect(
     useCallback(() => {
-      // Recipes may have been added or edited on other screens.
-      fetchMiseData();
-      // The grocery query already fetches on mount; refresh it on later visits.
-      if (focusedOnceRef.current) invalidateGrocery(session?.user?.id);
+      if (focusedOnceRef.current) invalidateGrocery(userId);
       focusedOnceRef.current = true;
-    }, []) // Remove dependencies to prevent infinite re-renders
+    }, [userId]),
   );
 
-
-
-  const handleCompleteRecipe = useCallback(async (recipeId: string, isCompleted: boolean) => {
-    if (!session?.user) return;
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/mise/recipes/${recipeId}/complete`, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ is_completed: isCompleted }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to update completion status');
-      }
-
-      const updatedRecipe = await response.json();
-
-      setMiseRecipes((prev) =>
-        prev.map((r) => (String(r.id) === String(recipeId) ? { ...r, is_completed: isCompleted } : r))
-      );
-      invalidateGrocery(session.user.id);
-      
-      logger.info('Mise recipe completion updated', {
-        scope: 'mise',
-        recipe_id: recipeId,
-        is_completed: isCompleted,
-        user_id: session?.user?.id,
-      });
-    } catch (err) {
-      logger.error('Mise recipe completion error', {
-        scope: 'mise',
-        recipe_id: recipeId,
-        error: err instanceof Error ? err.message : String(err),
-        error_stack: err instanceof Error ? err.stack : undefined,
-        user_id: session?.user?.id,
-      });
-      handleError('Recipe Error', err);
-    }
-  }, [session, showError, track]);
-
-  // Handle recipe deletion
+  // Remove a recipe from Prep: disappears right away, comes back if the server says no.
   const handleDeleteRecipe = useCallback(async (recipeId: string) => {
-    if (!session?.user) return;
+    if (!userId) return;
+    const key = miseKey(userId);
+    const previous = qc.getQueryData<MiseRecipe[]>(key);
+    qc.setQueryData<MiseRecipe[]>(key, (old) => old?.filter((r) => r.id !== recipeId));
     try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/mise/recipes/${recipeId}?userId=${session.user.id}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        let errorMessage = `Failed to delete recipe: ${response.statusText}`;
-        try {
-          const errorData = await response.json();
-          if (errorData.message) {
-            errorMessage = errorData.message;
-          }
-        } catch (jsonError) {
-          console.warn('[MiseScreen] Failed to parse error response:', jsonError);
-        }
-        throw new Error(errorMessage);
-      }
-
-      // Update local recipes state immediately for instant UI feedback
-      setMiseRecipes((prev) => prev.filter((r) => r.id !== recipeId));
-
-      // The grocery list is built from the menu; refetch it
-      invalidateGrocery(session.user.id);
-
-      logger.info('Mise recipe deleted', {
-        scope: 'mise',
-        recipe_id: recipeId,
-        user_id: session?.user?.id,
-      });
+      await api(`/api/mise/recipes/${recipeId}?userId=${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      logger.info('Mise recipe deleted', { scope: 'mise', recipe_id: recipeId, user_id: userId });
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred';
+      if (previous) qc.setQueryData(key, previous);
       logger.error('Mise recipe deletion error', {
         scope: 'mise',
         recipe_id: recipeId,
         error: err instanceof Error ? err.message : String(err),
-        error_stack: err instanceof Error ? err.stack : undefined,
-        user_id: session?.user?.id,
+        user_id: userId,
       });
       handleError('Error', err);
+    } finally {
+      invalidateMise(userId);
     }
-  }, [session, showError, track]);
+  }, [userId, qc, handleError]);
 
   // Pantry modal (same button location as the old household-staples modal)
   const handleOpenPantry = useCallback(() => setPantryVisible(true), []);
@@ -432,7 +195,7 @@ export default function MiseScreen() {
           <Text style={styles.emptySubtext}>{error}</Text>
           <TouchableOpacity
             style={styles.retryButton}
-            onPress={() => fetchMiseData()}
+            onPress={() => miseQuery.refetch()}
           >
             <Text style={styles.retryButtonText}>Try Again</Text>
           </TouchableOpacity>
@@ -555,6 +318,7 @@ export default function MiseScreen() {
       }
 
       // Track the save event
+      invalidateSaved(session.user.id);
       track('recipe_saved', { 
         recipe_id: recipeToSave.id.toString(),
         from_mise: true

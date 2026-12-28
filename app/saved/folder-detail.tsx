@@ -33,48 +33,20 @@ import { useSuccessModal } from '@/context/SuccessModalContext';
 import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
 import { moveRecipesToFolder, unsaveRecipes } from '@/lib/savedRecipes';
+import { useQueryClient } from '@tanstack/react-query';
+import { SavedFolderDetail, SavedRecipe, filterSavedRecipes } from '@/lib/saved';
+import {
+  folderKey,
+  folderRecipesKey,
+  invalidateMise,
+  invalidateSaved,
+  useFolder,
+  useFolderRecipes,
+  useRefetchOnFocus,
+} from '@/hooks/useSaved';
 import ScreenHeader from '@/components/ScreenHeader';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import ConfirmationModal from '@/components/ConfirmationModal';
-
-type SavedRecipe = {
-  id: string; // UUID primary key from user_saved_recipes table
-  base_recipe_id: number;
-  title_override: string | null;
-  applied_changes: any | null;
-  original_recipe_data: ParsedRecipe | null;
-  processed_recipes_cache: {
-    id: number;
-    recipe_data: ParsedRecipe;
-    source_type: string | null;
-    parent_recipe_id: number | null;
-  } | null;
-  display_order: number;
-};
-
-// Helpers for client-side search
-function normalizeForSearch(text: string): string {
-  return text
-    ? text
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .replace(/\s+/g, ' ') // collapse whitespace
-        .trim()
-    : '';
-}
-
-function buildSearchBlob(item: SavedRecipe): string {
-  const data = item.processed_recipes_cache?.recipe_data;
-  if (!data) return '';
-
-  const title = item.title_override || data.title || '';
-  const ingredientNames = (data.ingredientGroups || []).flatMap((group) =>
-    (group.ingredients || []).map((ing) => [ing.name, ing.preparation].filter(Boolean).join(' ')),
-  );
-
-  return normalizeForSearch([title, ...ingredientNames].join(' '));
-}
 
 export default function SavedFolderDetailScreen() {
   const insets = useSafeAreaInsets();
@@ -83,11 +55,8 @@ export default function SavedFolderDetailScreen() {
   const { showSuccess } = useSuccessModal();
   const params = useLocalSearchParams<{ folderId?: string; folderName?: string }>();
   
-  const [savedRecipes, setSavedRecipes] = useState<SavedRecipe[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // Errors from actions on this screen (move, remove, rename...); load errors come from the query
   const [error, setError] = useState<string | null>(null);
-  const [folderName, setFolderName] = useState<string>('Folder'); // State for actual folder name
-  const [isSystemFolder, setIsSystemFolder] = useState<boolean>(false); // State for system folder status
   const [isRenaming, setIsRenaming] = useState<boolean>(false);
   const [editedFolderName, setEditedFolderName] = useState<string>('');
   const [isSavingFolderName, setIsSavingFolderName] = useState<boolean>(false);
@@ -114,89 +83,26 @@ export default function SavedFolderDetailScreen() {
   // Share folder state
   const [isSharing, setIsSharing] = useState(false);
   
-  // Confirmation modals state
-  const [showDeleteRecipeModal, setShowDeleteRecipeModal] = useState(false);
-  const [recipeToDelete, setRecipeToDelete] = useState<string | null>(null);
 
   const folderId = params.folderId ? parseInt(params.folderId) : null;
+  const userId = session?.user?.id ?? null;
+  const qc = useQueryClient();
 
-  // Component Mount/Unmount logging
-  useEffect(() => {
-    console.log('[SavedFolderDetailScreen] Component DID MOUNT for folder:', folderId);
-    return () => {
-      console.log('[SavedFolderDetailScreen] Component WILL UNMOUNT');
-    };
-  }, [folderId]);
+  // Cached folder + recipes: instant on return visits, refreshed in the background
+  const folderQuery = useFolder(folderId);
+  const recipesQuery = useFolderRecipes(folderId);
+  const savedRecipes = recipesQuery.data ?? [];
+  const isLoading = recipesQuery.isPending && !!userId && folderId != null;
+  const loadError = recipesQuery.isError && !recipesQuery.data ? "We couldn't load your recipes. Please try again." : null;
+  const folderName = folderQuery.data?.name ?? params.folderName ?? 'Folder';
+  const isSystemFolder = folderQuery.data?.is_system === true;
+  useRefetchOnFocus(folderQuery, recipesQuery);
+  useFocusEffect(useCallback(() => setError(null), []));
 
-  // Fetch folder name from database
-  const fetchFolderName = useCallback(async () => {
-    if (!session?.user || !folderId) return;
-
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/folders/${folderId}?userId=${session.user.id}`);
-
-      if (!response.ok) {
-        console.error('[SavedFolderDetailScreen] Error fetching folder name:', response.statusText);
-        return;
-      }
-
-      const { folder } = await response.json();
-      if (folder) {
-        console.log('[SavedFolderDetailScreen] Fetched folder name:', folder.name);
-        setFolderName(folder.name);
-        setIsSystemFolder(folder.is_system === true);
-      }
-    } catch (err) {
-      console.error('[SavedFolderDetailScreen] Unexpected error fetching folder name:', err);
-    }
-  }, [session?.user, folderId]);
-
-  // Fetch recipes in this folder
-  const fetchFolderRecipes = useCallback(async () => {
-    const startTime = performance.now();
-    console.log(`[PERF: SavedFolderDetailScreen] Start fetchFolderRecipes at ${startTime.toFixed(2)}ms`);
-
-    if (!session?.user || !folderId) {
-      console.warn('[SavedFolderDetailScreen] No user session or folder ID found. Skipping fetch.');
-      setIsLoading(false);
-      setSavedRecipes([]);
-      return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-    
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/folders/${folderId}/recipes?userId=${session.user.id}`);
-
-      if (!response.ok) {
-        console.error('[SavedFolderDetailScreen] Error fetching folder recipes:', response.statusText);
-    setError("We couldn't load your recipes. Please try again.");
-        return;
-      }
-
-      const { recipes } = await response.json();
-      const validRecipes = (recipes as SavedRecipe[]) || [];
-
-      console.log(`[SavedFolderDetailScreen] Fetched ${validRecipes.length} recipes from folder ${folderId}.`);
-      setSavedRecipes(validRecipes);
-    } catch (err) {
-      console.error('[SavedFolderDetailScreen] Unexpected error:', err);
-      setError('An unexpected error occurred.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [session?.user?.id, folderId]);
-
-  // Focus effect to refetch when screen becomes active
-  useFocusEffect(
-    useCallback(() => {
-      fetchFolderRecipes();
-      fetchFolderName(); // Fetch folder name on focus
-    }, [fetchFolderRecipes, fetchFolderName])
-  );
+  /** Drop recipes from this folder's cached list right away; the server refetch confirms. */
+  const removeFromList = useCallback((keep: (r: SavedRecipe) => boolean) => {
+    qc.setQueryData<SavedRecipe[]>(folderRecipesKey(userId, folderId), (old) => old?.filter(keep));
+  }, [qc, userId, folderId]);
 
   // Focus the input when starting rename
   useEffect(() => {
@@ -250,7 +156,8 @@ export default function SavedFolderDetailScreen() {
         throw new Error('Failed to update folder name');
       }
 
-      setFolderName(newName);
+      qc.setQueryData<SavedFolderDetail>(folderKey(userId, folderId), (old) => (old ? { ...old, name: newName } : old));
+      invalidateSaved(userId);
       setIsRenaming(false);
       setRenameError(null);
     } catch (e) {
@@ -402,6 +309,7 @@ export default function SavedFolderDetailScreen() {
       });
 
       if (response.ok) {
+        invalidateSaved(userId);
         // Navigate back to library after successful deletion
         router.back();
       } else {
@@ -415,20 +323,10 @@ export default function SavedFolderDetailScreen() {
     }
   }, [folderId, session?.user, router]);
 
-  // Build indexed list for search
-  const indexedRecipes = useMemo(() => {
-    return savedRecipes.map((r) => ({ recipe: r, blob: buildSearchBlob(r) }));
-  }, [savedRecipes]);
-
-  // Filtered recipes based on query
-  const filteredRecipes = useMemo(() => {
-    const q = normalizeForSearch(debouncedSearchQuery);
-    if (!q) return savedRecipes;
-    const tokens = q.split(' ').filter(Boolean);
-    return indexedRecipes
-      .filter((ir) => tokens.every((t) => ir.blob.includes(t)))
-      .map((ir) => ir.recipe);
-  }, [debouncedSearchQuery, savedRecipes, indexedRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterSavedRecipes(savedRecipes, debouncedSearchQuery),
+    [debouncedSearchQuery, savedRecipes],
+  );
 
   // Handle recipe press
   const handleRecipePress = useCallback((item: SavedRecipe) => {
@@ -485,48 +383,6 @@ export default function SavedFolderDetailScreen() {
     });
   }, [router, isSelectionMode, folderId]);
 
-  // Handle delete recipe
-  const handleDeleteRecipe = useCallback((savedRecipeId: string) => {
-    if (!session?.user) {
-      console.warn('[SavedFolderDetailScreen] No user session found. Cannot delete recipe.');
-      return;
-    }
-
-    setRecipeToDelete(savedRecipeId);
-    setShowDeleteRecipeModal(true);
-  }, [session?.user]);
-
-  const confirmDeleteRecipe = useCallback(async () => {
-    if (!recipeToDelete || !session?.user) return;
-    
-    setIsLoading(true);
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      const response = await fetch(`${backendUrl}/api/saved/recipes/${recipeToDelete}`, {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ userId: session.user.id }),
-      });
-
-      if (!response.ok) {
-        console.error('[SavedFolderDetailScreen] Error deleting recipe:', response.statusText);
-        setError('Failed to remove recipe. Please try again.');
-      } else {
-        console.log(`[SavedFolderDetailScreen] Recipe ${recipeToDelete} removed.`);
-        setSavedRecipes(prev => prev.filter(recipe => recipe.id !== recipeToDelete));
-      }
-    } catch (error) {
-      console.error('[SavedFolderDetailScreen] Unexpected error deleting recipe:', error);
-      setError('Failed to remove recipe. Please try again.');
-    } finally {
-      setIsLoading(false);
-      setShowDeleteRecipeModal(false);
-      setRecipeToDelete(null);
-    }
-  }, [recipeToDelete, session?.user]);
-
   // Bulk move functionality - now handled by toggleSelection
 
   const handleCancelSelection = useCallback(() => {
@@ -560,9 +416,8 @@ export default function SavedFolderDetailScreen() {
       
       if (success) {
         // Remove moved recipes from current view
-        setSavedRecipes(prev => 
-          prev.filter(recipe => !selectedRecipes.has(recipe.base_recipe_id))
-        );
+        removeFromList((r) => !selectedRecipes.has(r.base_recipe_id));
+        invalidateSaved(userId);
         setIsSelectionMode(false);
         setSelectedRecipes(new Set());
       } else {
@@ -574,7 +429,7 @@ export default function SavedFolderDetailScreen() {
     } finally {
       setIsMovingRecipes(false);
     }
-  }, [selectedRecipes, folderId]);
+  }, [selectedRecipes, folderId, removeFromList, userId]);
 
   const confirmBulkRemoveSelectedRecipes = useCallback(async () => {
     if (selectedRecipes.size === 0) {
@@ -585,7 +440,8 @@ export default function SavedFolderDetailScreen() {
     try {
       const success = await unsaveRecipes(Array.from(selectedRecipes));
       if (success) {
-        setSavedRecipes(prev => prev.filter(r => !selectedRecipes.has(r.base_recipe_id)));
+        removeFromList((r) => !selectedRecipes.has(r.base_recipe_id));
+        invalidateSaved(userId);
         setIsSelectionMode(false);
         setSelectedRecipes(new Set());
       } else {
@@ -598,7 +454,7 @@ export default function SavedFolderDetailScreen() {
       setIsRemovingRecipes(false);
       setShowBulkRemoveModal(false);
     }
-  }, [selectedRecipes]);
+  }, [selectedRecipes, removeFromList, userId]);
 
   // Start cooking with selected recipes
   const handleStartCookingSelectedRecipes = useCallback(async () => {
@@ -664,6 +520,7 @@ export default function SavedFolderDetailScreen() {
 
       const results = await Promise.all(addPromises);
       const duplicates = results.filter((r: any) => r?.duplicate).length;
+      invalidateMise(session.user.id);
       const successfulAdds = results.filter((r: any) => r !== null);
 
       console.log('[COOKING_DEBUG] Cooking setup complete:', {
@@ -746,7 +603,7 @@ export default function SavedFolderDetailScreen() {
 
       </TouchableOpacity>
     );
-  }, [handleRecipePress, handleDeleteRecipe, isSelectionMode, selectedRecipes]);
+  }, [handleRecipePress, isSelectionMode, selectedRecipes]);
 
   // Render content
   const renderContent = () => {
@@ -769,8 +626,8 @@ export default function SavedFolderDetailScreen() {
       );
     }
 
-    if (error) {
-      return <Text style={styles.errorText}>{error}</Text>;
+    if (error || loadError) {
+      return <Text style={styles.errorText}>{error || loadError}</Text>;
     }
 
     if (savedRecipes.length === 0) {
@@ -1097,21 +954,6 @@ export default function SavedFolderDetailScreen() {
         showStartCookingOption={false}
         onStartCooking={handleStartCookingSelectedRecipes}
         selectedRecipeCount={selectedRecipes.size}
-      />
-
-      {/* Delete Recipe Confirmation Modal */}
-      <ConfirmationModal
-        visible={showDeleteRecipeModal}
-        title="Remove Recipe"
-        message="Are you sure you want to remove this recipe from your saved recipes?"
-        confirmLabel="Remove"
-        cancelLabel="Cancel"
-        onConfirm={confirmDeleteRecipe}
-        onCancel={() => {
-          setShowDeleteRecipeModal(false);
-          setRecipeToDelete(null);
-        }}
-        destructive={false}
       />
 
       {/* Bulk Remove Confirmation Modal */}

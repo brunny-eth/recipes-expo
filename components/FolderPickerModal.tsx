@@ -17,15 +17,8 @@ import { COLORS, SPACING, RADIUS, SHADOWS } from '@/constants/theme';
 import { bodyStrongText, bodyText, captionText, FONT, screenTitleText } from '@/constants/typography';
 import { supabase } from '@/lib/supabaseClient';
 import { useAuth } from '@/context/AuthContext';
-
-type SavedFolder = {
-  id: number;
-  name: string;
-  color: string;
-  icon: string;
-  display_order: number | null;
-  recipe_count: number;
-};
+import { invalidateSaved, useFolders } from '@/hooks/useSaved';
+import { SavedFolder } from '@/lib/saved';
 
 type FolderPickerModalProps = {
   visible: boolean;
@@ -49,10 +42,13 @@ export default function FolderPickerModal({
   selectedRecipeCount = 0,
 }: FolderPickerModalProps) {
   const { session } = useAuth();
-  const [folders, setFolders] = useState<SavedFolder[]>([]);
-  const [isFetchingFolders, setIsFetchingFolders] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  
+  // Same cached folder list as the Library (fetched when the picker opens)
+  const foldersQuery = useFolders({ enabled: visible });
+  const folders = foldersQuery.data ?? [];
+  const isFetchingFolders = foldersQuery.isPending;
+  const error = foldersQuery.isError && !foldersQuery.data ? "We couldn't load your folders. Please try again." : null;
+  const fetchFolders = () => foldersQuery.refetch();
+
   // Modal mode state
   const [mode, setMode] = useState<ModalMode>('select');
   
@@ -61,53 +57,6 @@ export default function FolderPickerModal({
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const inputRef = useRef<TextInput>(null);
-
-  // Fetch user's folders
-  const fetchFolders = async () => {
-    if (!session?.user) return;
-
-    setIsFetchingFolders(true);
-    setError(null);
-
-    try {
-      // Get folders with recipe counts
-      const { data: foldersData, error: foldersError } = await supabase
-        .from('user_saved_folders')
-        .select(`
-          id,
-          name,
-          color,
-          icon,
-          display_order,
-          user_saved_recipes!folder_id(count)
-        `)
-        .eq('user_id', session.user.id)
-        .order('display_order', { ascending: true });
-
-      if (foldersError) {
-        // Error fetching folders
-      setError("We couldn't load your folders. Please try again.");
-        return;
-      }
-
-      const formattedFolders = foldersData?.map(folder => ({
-        id: folder.id,
-        name: folder.name,
-        color: folder.color || '#3B82F6',
-        icon: folder.icon || 'folder',
-        display_order: folder.display_order,
-        recipe_count: (folder.user_saved_recipes as any)?.[0]?.count || 0,
-      })) || [];
-
-      // Folders loaded successfully
-      setFolders(formattedFolders);
-    } catch (err) {
-      // Unexpected error loading folders
-      setError('An unexpected error occurred.');
-    } finally {
-      setIsFetchingFolders(false);
-    }
-  };
 
   // Create new folder
   const handleCreateFolder = async () => {
@@ -156,6 +105,8 @@ export default function FolderPickerModal({
       // Success - auto-select the newly created folder and navigate
       // Folder created successfully
       
+      invalidateSaved(session.user.id);
+
       // Reset state
       setNewFolderName('');
       setCreateError(null);
@@ -192,10 +143,10 @@ export default function FolderPickerModal({
   // Load folders when modal opens
   useEffect(() => {
     if (visible) {
-      fetchFolders();
+      if (foldersQuery.isStale) foldersQuery.refetch();
       setMode('select'); // Always start in select mode
     }
-  }, [visible, session?.user?.id]);
+  }, [visible]);
 
   const renderFolderItem = ({ item, index }: { item: SavedFolder; index: number }) => (
     <TouchableOpacity
@@ -225,7 +176,6 @@ export default function FolderPickerModal({
 
   const handleClose = () => {
     if (!isLoading && !isCreatingFolder) {
-      setError(null);
       setCreateError(null);
       setNewFolderName('');
       // Don't set mode back to 'select' since the modal will close
