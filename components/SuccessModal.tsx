@@ -24,6 +24,7 @@ interface SuccessModalProps {
   message: string;
   onClose: () => void;
   autoCloseDelay?: number; // Auto close after this many milliseconds
+  icon?: 'check' | 'info';
 }
 
 const SuccessModal: React.FC<SuccessModalProps> = ({
@@ -32,6 +33,7 @@ const SuccessModal: React.FC<SuccessModalProps> = ({
   message,
   onClose,
   autoCloseDelay = 3000, // Default 3 seconds
+  icon = 'check',
 }) => {
   const [isRendered, setIsRendered] = useState(visible);
   const scale = useSharedValue(0.7);
@@ -86,7 +88,7 @@ const SuccessModal: React.FC<SuccessModalProps> = ({
       >
         <View style={styles.iconContainer}>
           <MaterialCommunityIcons
-            name="check-circle"
+            name={icon === 'info' ? 'information-outline' : 'check-circle'}
             size={48}
             color="#000000"
           />

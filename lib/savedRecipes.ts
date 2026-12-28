@@ -123,43 +123,6 @@ export async function unsaveRecipe(recipeId: number): Promise<boolean> {
 }
 
 /**
- * Checks if a recipe is saved by the current user.
- * @param recipeId The ID of the recipe to check.
- * @returns {Promise<boolean>} True if the recipe is saved, false otherwise.
- */
-export async function isRecipeSaved(recipeId: number): Promise<boolean> {
-  console.log("Attempting to check if recipe is saved:", recipeId);
-
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.user) {
-    console.error("No user session found. Cannot check if recipe is saved.");
-    // In this specific case, if there's no user, the recipe can't be saved for them.
-    return false;
-  }
-  const user = session.user;
-
-  const { data, error } = await supabase
-    .from('user_saved_recipes')
-    .select('base_recipe_id')
-    .eq('user_id', user.id)
-    .eq('base_recipe_id', recipeId)
-    .maybeSingle();
-
-  if (error) {
-    console.error("Error checking if recipe is saved:", error);
-    return false;
-  }
-
-  if (data) {
-    console.log("Recipe", recipeId, "is saved.");
-    return true;
-  } else {
-    console.log("Recipe", recipeId, "is not saved.");
-    return false;
-  }
-}
-
-/**
  * Moves multiple recipes to a specific folder.
  * @param recipeIds Array of recipe IDs to move.
  * @param targetFolderId The ID of the folder to move recipes to.

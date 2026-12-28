@@ -1591,6 +1591,12 @@ export default function RecipeSummaryScreen() {
       });
 
       const miseResult = await miseResponse.json();
+      if (miseResponse.status === 409) {
+        // Already in Prep: one entry per recipe.
+        showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
+        router.push('/tabs/mise');
+        return;
+      }
       if (!miseResponse.ok) {
         throw new Error(miseResult.error || miseResult.message || `Failed to add to mise (Status: ${miseResponse.status})`);
       }

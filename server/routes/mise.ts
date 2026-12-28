@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { supabaseAdmin } from '../lib/supabaseAdmin';
 import logger from '../lib/logger';
+import { userIdFromToken } from '../lib/auth';
 import { CombinedParsedRecipe, IngredientGroup, StructuredIngredient } from '../../common/types/dbOverrides';
 import { formatIngredientsForGroceryList, categorizeIngredients, getBasicGroceryCategory, aggregateGroceryList, normalizeName } from '../../utils/groceryHelpers';
 import { runDefaultLLM } from '../llm/adapters';
@@ -211,27 +212,29 @@ router.post('/save-recipe', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Missing required fields' });
     }
 
-    // Check for duplicate recipe in mise (same user, same original recipe, same modifications, not completed)
-    const { data: existingRecipe, error: duplicateCheckError } = await supabaseAdmin
+    // One active Prep entry per recipe (owner decision 2026-12-28): to change scale or swaps,
+    // edit the existing entry. (Used to compare applied_changes JSON, which callers send in
+    // different shapes, so duplicates slipped through.)
+    const { data: existingRows, error: duplicateCheckError } = await supabaseAdmin
       .from('user_mise_recipes')
       .select('id, title_override, final_yield, created_at')
       .eq('user_id', userId)
       .eq('original_recipe_id', originalRecipeId)
-      .eq('applied_changes', JSON.stringify(appliedChanges))
       .eq('is_completed', false)
-      .maybeSingle();
+      .limit(1);
 
     if (duplicateCheckError) {
       logger.error({ requestId, err: duplicateCheckError }, 'Error checking for duplicate mise recipe');
       return res.status(500).json({ error: 'Failed to check for existing recipe' });
     }
 
+    const existingRecipe = existingRows?.[0];
     if (existingRecipe) {
-      logger.info({ requestId, existingRecipeId: existingRecipe.id }, 'Recipe with same modifications already exists in mise');
-      return res.status(409).json({ 
+      logger.info({ requestId, existingRecipeId: existingRecipe.id }, 'Recipe already in mise');
+      return res.status(409).json({
         error: 'Recipe already in mise',
-        message: 'This recipe with these modifications is already in your mise en place',
-        existingRecipe: existingRecipe
+        message: 'This recipe was already added here.',
+        existingRecipe,
       });
     }
 
@@ -554,6 +557,29 @@ router.get('/recipes/:id', async (req: Request, res: Response) => {
 });
 
 // PUT /api/mise/recipes/:id - Update mise recipe
+// Mark a Prep recipe complete / not complete. Identifies the user from the login token
+// (the app has always called this route; it was missing, so it 404'd).
+router.put('/recipes/:id/complete', async (req: Request, res: Response) => {
+  const requestId = (req as any).id;
+  const userId = await userIdFromToken(req);
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  const isCompleted = req.body?.is_completed ?? req.body?.isCompleted;
+  if (typeof isCompleted !== 'boolean') return res.status(400).json({ error: 'is_completed must be a boolean' });
+  const { data, error } = await supabaseAdmin
+    .from('user_mise_recipes')
+    .update({ is_completed: isCompleted, updated_at: new Date().toISOString() })
+    .eq('id', Number(req.params.id))
+    .eq('user_id', userId)
+    .select('id, is_completed')
+    .maybeSingle();
+  if (error) {
+    logger.error({ requestId, err: error }, 'Failed to update mise completion');
+    return res.status(500).json({ error: 'Failed to update recipe' });
+  }
+  if (!data) return res.status(404).json({ error: 'Recipe not found' });
+  res.json({ miseRecipe: data });
+});
+
 router.put('/recipes/:id', async (req: Request, res: Response) => {
   const requestId = (req as any).id;
   

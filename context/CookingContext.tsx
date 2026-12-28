@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CombinedParsedRecipe } from '../common/types';
 import { useAuth } from './AuthContext';
@@ -71,6 +71,10 @@ export function CookingProvider({ children }: { children: React.ReactNode }) {
 
   
   const { session } = useAuth();
+  const userId = session?.user?.id ?? null;
+  // Which user the restored session belongs to (sessions must not leak across accounts).
+  const restoredOwnerRef = useRef<string | null>(null);
+  const prevUserRef = useRef<string | null | undefined>(undefined);
 
   // Load state from storage on mount with recovery logic
   useEffect(() => {
@@ -89,6 +93,7 @@ export function CookingProvider({ children }: { children: React.ReactNode }) {
         const sessionAge = now - (parsedState.sessionStartTime || 0);
         const maxAge = 24 * 60 * 60 * 1000; // 24 hours
         
+        restoredOwnerRef.current = parsedState.userId ?? null;
         if (sessionAge < maxAge && parsedState.activeRecipes?.length > 0) {
           // Valid session found - can be resumed
           
@@ -124,12 +129,14 @@ export function CookingProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const saveState = async () => {
       try {
-        // Only save if there are active recipes
+        // Only save if there are active recipes (and we know whose they are)
         if (activeRecipes.length > 0) {
-          const stateToSave = JSON.stringify({ 
-            activeRecipes, 
-            activeRecipeId, 
-            sessionStartTime
+          if (!userId) return;
+          const stateToSave = JSON.stringify({
+            activeRecipes,
+            activeRecipeId,
+            sessionStartTime,
+            userId,
           });
           await AsyncStorage.setItem('meez.cookingSession', stateToSave);
         } else {
@@ -141,7 +148,24 @@ export function CookingProvider({ children }: { children: React.ReactNode }) {
       }
     };
     saveState();
-  }, [activeRecipes, activeRecipeId, sessionStartTime]);
+  }, [activeRecipes, activeRecipeId, sessionStartTime, userId]);
+
+  // Clear the cooking session on sign-out or account switch, and drop a restored
+  // session that belongs to a different account.
+  useEffect(() => {
+    const prev = prevUserRef.current;
+    prevUserRef.current = userId;
+    const switched = prev !== undefined && prev !== null && prev !== userId;
+    const foreign = !!userId && !!restoredOwnerRef.current && restoredOwnerRef.current !== userId;
+    if (switched || foreign) {
+      restoredOwnerRef.current = userId;
+      setActiveRecipes([]);
+      setActiveRecipeId(null);
+      setSessionStartTime(undefined);
+      setSelectedMiseId(null);
+      AsyncStorage.removeItem('meez.cookingSession').catch(() => {});
+    }
+  }, [userId]);
 
   // --- initializeSessions function refactored to use useState setters directly ---
   const initializeSessions = useCallback(

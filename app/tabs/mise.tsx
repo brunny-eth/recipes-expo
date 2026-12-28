@@ -38,7 +38,6 @@ import ScreenHeader from '@/components/ScreenHeader';
 import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
 import { useCooking } from '@/context/CookingContext';
-import { useRevenueCat } from '@/context/RevenueCatContext';
 import PantryModal from '@/components/PantryModal';
 import GroceryListSection from '@/components/GroceryListSection';
 import { invalidateGrocery, useGroceryList, usePantryInit } from '@/hooks/useGrocery';

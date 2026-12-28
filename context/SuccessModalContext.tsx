@@ -10,17 +10,22 @@ import React, {
 } from 'react';
 import SuccessModal from '@/components/SuccessModal';
 
+export type SuccessModalIcon = 'check' | 'info';
+
 interface ModalData {
   message: string;
   title: string;
   autoCloseDelay?: number;
+  icon?: SuccessModalIcon;
 }
 
 interface SuccessModalContextType {
+  /** `icon: 'info'` for neutral notices (e.g. "already added") rather than successes. */
   showSuccess: (
     title: string,
     message: string,
     autoCloseDelay?: number,
+    icon?: SuccessModalIcon,
   ) => void;
   hideSuccess: () => void;
 }
@@ -72,6 +77,7 @@ export const SuccessModalProvider: React.FC<{ children: ReactNode }> = ({
       title: string,
       message: string,
       autoCloseDelay?: number,
+      icon?: SuccessModalIcon,
     ) => {
       if (!isMountedRef.current) {
         console.warn(
@@ -80,7 +86,7 @@ export const SuccessModalProvider: React.FC<{ children: ReactNode }> = ({
         return;
       }
 
-      setModalData({ title, message, autoCloseDelay });
+      setModalData({ title, message, autoCloseDelay, icon });
     },
     [],
   );
@@ -108,6 +114,7 @@ export const SuccessModalProvider: React.FC<{ children: ReactNode }> = ({
         message={modalData?.message ?? ''}
         onClose={hideSuccess}
         autoCloseDelay={modalData?.autoCloseDelay}
+        icon={modalData?.icon}
       />
     </SuccessModalContext.Provider>
   );

@@ -19,6 +19,10 @@ Mark ✅ / ❌ and note anything odd (wrong amounts, missing title/image, unexpe
 11. **Save to folder** — save a modified recipe to a folder → reopen it from the folder → changes persisted.
 
 ## Elsewhere
-12. **Grocery list** — Mise grocery list shows items from active recipes; check/uncheck an item; reopen the app → state kept.
-13. **Background mid-parse** — start a URL import, switch apps for ~10s, come back. (Known bug today: shows "check your internet". Note the behavior; the API-client work targets this.)
+12. **Grocery list** — Prep grocery list shows items from active recipes (no prep notes, no water); tick an item; reopen the app → still ticked. Add a manual item → appears instantly. Expand a row → "From “Recipe”" + "Add to pantry". Settings → Units → Metric → grams/ml on the list.
+13. **Background mid-parse** — start a URL import, switch apps for ~10s, come back → import finishes (retries automatically).
 14. **Login / logout** — sign out, sign back in with Apple → lands on tabs, library intact.
+15. **Mark complete** — Prep → mark a recipe complete → it leaves the Prep list (and its groceries leave the list); no error.
+16. **Already in Prep** — from a recipe already in Prep, tap Cook again → "Already in Prep — This recipe was already added here." (info icon), lands on Prep, no duplicate card. Same from a folder: select a recipe already in Prep → Cook.
+17. **Cook session across accounts** — start cooking a recipe, sign out, sign in as a different account (or sign back in) → no leftover cooking session from before sign-out.
+18. **Cook resume** — start cooking, tick a step, force-quit the app, reopen → cook mode resumes with the step ticked.

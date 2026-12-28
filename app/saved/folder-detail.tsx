@@ -28,6 +28,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter, useLocalSearchParams } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
+import { useSuccessModal } from '@/context/SuccessModalContext';
 
 import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
@@ -79,6 +80,7 @@ export default function SavedFolderDetailScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { session } = useAuth();
+  const { showSuccess } = useSuccessModal();
   const params = useLocalSearchParams<{ folderId?: string; folderName?: string }>();
   
   const [savedRecipes, setSavedRecipes] = useState<SavedRecipe[]>([]);
@@ -646,6 +648,7 @@ export default function SavedFolderDetailScreen() {
           }),
         });
 
+        if (response.status === 409) return { duplicate: true }; // already in Prep
         if (!response.ok) {
           const errorText = await response.text();
           console.error(`Failed to add recipe ${recipe.base_recipe_id} to mise:`, {
@@ -660,7 +663,8 @@ export default function SavedFolderDetailScreen() {
       });
 
       const results = await Promise.all(addPromises);
-      const successfulAdds = results.filter(result => result !== null);
+      const duplicates = results.filter((r: any) => r?.duplicate).length;
+      const successfulAdds = results.filter((r: any) => r !== null);
 
       console.log('[COOKING_DEBUG] Cooking setup complete:', {
         totalAttempted: selectedRecipeData.length,
@@ -668,6 +672,16 @@ export default function SavedFolderDetailScreen() {
         failedAdds: results.length - successfulAdds.length
       });
 
+      if (duplicates > 0) {
+        showSuccess(
+          'Already in Prep',
+          duplicates === 1 && selectedRecipeData.length === 1
+            ? 'This recipe was already added here.'
+            : `${duplicates} of these recipes were already added here.`,
+          2500,
+          'info',
+        );
+      }
       if (successfulAdds.length > 0) {
         // Navigate to mise screen
         console.log('[COOKING_DEBUG] Navigating to mise screen');
