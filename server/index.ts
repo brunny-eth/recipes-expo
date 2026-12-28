@@ -11,6 +11,7 @@ import { feedbackRouter } from './routes/feedback'
 import savedRouter from './routes/saved'
 import { sharesRouter } from './routes/shares'
 import usersRouter from './routes/users'
+import groceryRouter from './routes/grocery'
 
 const app = express()
 
@@ -33,6 +34,7 @@ app.use('/api/mise', miseRouter)
 app.use('/api/feedback', feedbackRouter)
 app.use('/api/saved', savedRouter)
 app.use('/api/users', usersRouter)
+app.use('/api/grocery', groceryRouter)
 app.use('/', sharesRouter)
 
 // 👇 Only run this if executed directly (e.g., via `ts-node server/index.ts`)

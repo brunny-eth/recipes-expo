@@ -19,6 +19,7 @@ import * as AppleAuthentication from 'expo-apple-authentication';
 import { createLogger } from '@/utils/logger';
 import { useAnalytics } from '@/utils/analytics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { queryClient } from '@/lib/queryClient';
 
 
 
@@ -452,6 +453,7 @@ export const AuthProvider = ({ children }: PropsWithChildren) => {
           setJustLoggedIn(false);
           setIsLoading(false);
           resetUserRef.current();
+          queryClient.clear();
           emitNavigationEvent({ type: 'SIGNED_OUT' });
           
         } else if (event === 'TOKEN_REFRESHED' && session) {
@@ -953,6 +955,7 @@ export const AuthProvider = ({ children }: PropsWithChildren) => {
       logger.info('User signed out successfully via Supabase call', { userId: session?.user?.id });
 
       // ✅ App-level session cleanup
+      queryClient.clear();
       setSession(null);
       setIsLoading(false);
       // Emit navigation event instead of direct navigation
@@ -965,6 +968,7 @@ export const AuthProvider = ({ children }: PropsWithChildren) => {
       handleError('Sign Out Error', err);
 
       logger.info('Local session cleared due to sign out error/timeout', { userId: session?.user?.id });
+      queryClient.clear();
       setSession(null);
       setIsLoading(false);
       // Emit navigation event even on error

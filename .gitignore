@@ -142,3 +142,4 @@ OleaApp/
 *.ipa
 *.symbols
 .claude/worktrees/
+scripts/.grocery-review.json

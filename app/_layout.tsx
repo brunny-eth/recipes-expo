@@ -9,6 +9,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { PostHogProvider } from 'posthog-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { QueryClientProvider } from '@tanstack/react-query';
 
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ErrorModalProvider } from '@/context/ErrorModalContext';
@@ -23,6 +24,7 @@ import OfflineBanner from '@/components/OfflineBanner';
 import { getNetworkStatus } from '@/utils/networkUtils';
 import { useAnalytics } from '@/utils/analytics';
 import { useDeepLinkHandler } from '@/hooks/useDeepLinkHandler';
+import { queryClient, wireAppStateFocus } from '@/lib/queryClient';
 
 // Keep native splash visible until React tree is ready
 SplashScreen.preventAutoHideAsync();
@@ -180,7 +182,8 @@ function RootLayoutNav() {
 
 export default function RootLayout() {
   useFrameworkReady();
-  
+  useEffect(() => wireAppStateFocus(), []);
+
   const posthogApiKey = process.env.EXPO_PUBLIC_POSTHOG_API_KEY;
   
   return (
@@ -194,16 +197,18 @@ export default function RootLayout() {
       autocapture={!!posthogApiKey}
     >
       <GestureHandlerRootView style={{ flex: 1 }}>
-        <ErrorModalProvider>
-          <SuccessModalProvider>
-            <AuthProvider>
-              <CookingProvider>
-                <AuthNavigationHandler />
-                <RootLayoutNav />
-              </CookingProvider>
-            </AuthProvider>
-          </SuccessModalProvider>
-        </ErrorModalProvider>
+        <QueryClientProvider client={queryClient}>
+          <ErrorModalProvider>
+            <SuccessModalProvider>
+              <AuthProvider>
+                <CookingProvider>
+                  <AuthNavigationHandler />
+                  <RootLayoutNav />
+                </CookingProvider>
+              </AuthProvider>
+            </SuccessModalProvider>
+          </ErrorModalProvider>
+        </QueryClientProvider>
       </GestureHandlerRootView>
     </PostHogProvider>
   );

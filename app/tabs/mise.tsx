@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  FlatList,
   TouchableOpacity,
   TouchableHighlight,
   ActivityIndicator,
@@ -11,14 +10,9 @@ import {
   ViewStyle,
   TextStyle,
   ImageStyle,
-  TextInput,
-  Share,
-  Modal,
-  RefreshControl,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, RADIUS, BORDER_WIDTH } from '@/constants/theme';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import {
@@ -45,24 +39,13 @@ import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
 import { useCooking } from '@/context/CookingContext';
 import { useRevenueCat } from '@/context/RevenueCatContext';
-import { formatIngredientsForGroceryList, getBasicGroceryCategory, formatAmountForGroceryDisplay } from '@/utils/groceryHelpers';
-import { getUnitDisplayName } from '@/utils/units';
-import { 
-  loadManualItems, 
-  addManualItem, 
-  deleteManualItem, 
-  clearAllManualItems,
-  ManualGroceryItem 
-} from '@/utils/manualGroceryStorage';
-import HouseholdStaplesModal from '@/components/HouseholdStaplesModal';
+import PantryModal from '@/components/PantryModal';
+import GroceryListSection from '@/components/GroceryListSection';
+import { invalidateGrocery, useGroceryList, usePantryInit } from '@/hooks/useGrocery';
+import { countRows } from '@/lib/grocery';
 import FolderPickerModal from '@/components/FolderPickerModal';
 
 // Cache removed - always fetch fresh data for consistency
-
-// AsyncStorage keys
-const GROCERY_SORT_MODE_KEY = 'grocery_sort_mode';
-const HOUSEHOLD_STAPLES_KEY = 'household_staples_filter';
-const STAPLES_ENABLED_KEY = 'household_staples_enabled';
 
 // Types matching the mise database structure
 type MiseRecipe = {
@@ -84,326 +67,6 @@ type MiseRecipe = {
   };
 };
 
-type GroceryItem = {
-  name: string;
-  amount: number | null;
-  unit: string | null;
-  category: string;
-  checked: boolean;
-  id: string;
-  isManual?: boolean; // Flag to identify manually added items
-  preparation?: string | null; // Preparation method (e.g., "grated", "chopped", "diced")
-};
-
-type GroceryCategory = {
-  name: string;
-  items: GroceryItem[];
-};
-
-  // Convert flat grocery items array to categorized format
-const convertToGroceryCategories = (items: any[]): GroceryCategory[] => {
-  console.log('[MiseScreen] 🔄 convertToGroceryCategories input:', {
-    totalItems: items.length,
-    items: items.map(item => ({
-      item_name: item.item_name,
-      quantity_amount: item.quantity_amount,
-      quantity_unit: item.quantity_unit,
-      grocery_category: item.grocery_category
-    }))
-  });
-  
-  // Special debug for parsley and red pepper flakes
-  const parsleyItems = items.filter(item => 
-    item.item_name && item.item_name.toLowerCase().includes('parsley')
-  );
-  const pepperItems = items.filter(item => 
-    item.item_name && item.item_name.toLowerCase().includes('pepper')
-  );
-  
-  console.log('[MiseScreen] 🌿🌶️ CONVERSION: Parsley/Pepper items found:', {
-    parsleyItems: parsleyItems.map(item => ({
-      item_name: item.item_name,
-      quantity_amount: item.quantity_amount,
-      quantity_unit: item.quantity_unit,
-      grocery_category: item.grocery_category
-    })),
-    pepperItems: pepperItems.map(item => ({
-      item_name: item.item_name,
-      quantity_amount: item.quantity_amount,
-      quantity_unit: item.quantity_unit,
-      grocery_category: item.grocery_category
-    }))
-  });
-  
-  const categories: { [key: string]: GroceryItem[] } = {};
-
-    const eggItems = items.filter(item =>
-    (item.item_name || item.name || '').toLowerCase().includes('egg')
-  );
-
-  items.forEach((item, index) => {
-    const categoryName = item.grocery_category || 'Other';
-    
-    if (!categories[categoryName]) {
-      categories[categoryName] = [];
-    }
-    
-    // Fallback unit parsing when backend fails to extract compound units
-    let finalUnit = item.display_unit || item.quantity_unit;
-    
-    // If unit is null but we have original text with compound units, try to extract them
-    if (!finalUnit && item.original_ingredient_text && item.quantity_amount) {
-      const originalText = item.original_ingredient_text.toLowerCase().trim();
-      
-      // Common compound unit patterns that backend often misses
-      const compoundUnits = [
-        { pattern: /(\d+(\.\d+)?)\s*ounce\s+can/i, unit: 'oz can' },
-        { pattern: /(\d+(\.\d+)?)\s*oz\s+can/i, unit: 'oz can' },
-        { pattern: /(\d+(\.\d+)?)\s*pound\s+bag/i, unit: 'lb bag' },
-        { pattern: /(\d+(\.\d+)?)\s*lb\s+bag/i, unit: 'lb bag' },
-        { pattern: /(\d+(\.\d+)?)\s*ounce\s+package/i, unit: 'oz package' },
-        { pattern: /(\d+(\.\d+)?)\s*oz\s+package/i, unit: 'oz package' },
-        { pattern: /(\d+(\.\d+)?)\s*ounce\s+jar/i, unit: 'oz jar' },
-        { pattern: /(\d+(\.\d+)?)\s*oz\s+jar/i, unit: 'oz jar' },
-      ];
-      
-      for (const { pattern, unit } of compoundUnits) {
-        if (pattern.test(originalText)) {
-          finalUnit = unit;
-          break;
-        }
-      }
-    }
-    
-    // Generate a stable ID based on item content, not array index
-    const stableId = item.id || `${item.item_name || item.name}-${item.quantity_amount || '0'}-${finalUnit || 'unit'}-${categoryName}`;
-    
-    const groceryItem = {
-      id: stableId,
-      name: item.item_name || item.name,
-      amount: item.quantity_amount,
-      unit: finalUnit, // Use fallback unit if available
-      category: categoryName,
-      checked: item.is_checked || false,
-      preparation: item.preparation || null, // Include preparation method
-    };
-
-
-    
-    categories[categoryName].push(groceryItem);
-  });
-  
-  // Convert to sorted array of categories
-  const result = Object.entries(categories)
-    .map(([name, items]) => ({ name, items }))
-    .sort((a, b) => {
-      // Put common categories first
-      const order = ['Produce', 'Dairy & Eggs', 'Meat & Seafood', 'Pantry', 'Bakery', 'Frozen'];
-      const aIndex = order.indexOf(a.name);
-      const bIndex = order.indexOf(b.name);
-      
-      if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
-      if (aIndex !== -1) return -1;
-      if (bIndex !== -1) return 1;
-      return a.name.localeCompare(b.name);
-    });
-    
-  console.log('[MiseScreen] 🔄 convertToGroceryCategories output:', {
-    totalCategories: result.length,
-    categories: result.map(cat => ({
-      name: cat.name,
-      itemCount: cat.items.length,
-      items: cat.items.map(item => ({
-        name: item.name,
-        amount: item.amount,
-        unit: item.unit
-      }))
-    }))
-  });
-  
-  // Special debug: Check if parsley and pepper made it to the final categories
-  const finalParsleyItems = result.flatMap(cat => 
-    cat.items.filter(item => item.name.toLowerCase().includes('parsley'))
-  );
-  const finalPepperItems = result.flatMap(cat => 
-    cat.items.filter(item => item.name.toLowerCase().includes('pepper'))
-  );
-  
-  console.log('[MiseScreen] 🌿🌶️ FINAL CATEGORIES: Parsley/Pepper items in result:', {
-    parsleyItemsInCategories: finalParsleyItems.map(item => ({
-      name: item.name,
-      category: result.find(cat => cat.items.includes(item))?.name
-    })),
-    pepperItemsInCategories: finalPepperItems.map(item => ({
-      name: item.name,
-      category: result.find(cat => cat.items.includes(item))?.name
-    }))
-  });
-
-  return result;
-};
-
-// Merge manual items into grocery categories
-const mergeManualItemsIntoCategories = (
-  recipeCategories: GroceryCategory[], 
-  manualItems: ManualGroceryItem[]
-): GroceryCategory[] => {
-  // Start with a copy of recipe categories
-  const mergedCategories: { [key: string]: GroceryItem[] } = {};
-  
-  // Add all recipe categories
-  recipeCategories.forEach(category => {
-    mergedCategories[category.name] = [...category.items];
-  });
-  
-  // Add manual items to appropriate categories
-  manualItems.forEach(manualItem => {
-    const categoryName = manualItem.category;
-    
-    // Create category if it doesn't exist
-    if (!mergedCategories[categoryName]) {
-      mergedCategories[categoryName] = [];
-    }
-    
-    // Convert manual item to GroceryItem format
-    const groceryItem: GroceryItem = {
-      id: manualItem.id,
-      name: manualItem.itemText,
-      amount: null,
-      unit: null,
-      category: categoryName,
-      checked: false,
-      isManual: true,
-      preparation: null, // Manual items don't have preparation info
-    };
-    
-    mergedCategories[categoryName].unshift(groceryItem);
-  });
-  
-  // Ensure a catch-all Miscellaneous category always exists, even if empty
-  if (!mergedCategories['Miscellaneous']) {
-    mergedCategories['Miscellaneous'] = [];
-  }
-
-  // Convert back to array format, include Miscellaneous even if empty
-  const result = Object.entries(mergedCategories)
-    .filter(([categoryName, items]) => categoryName === 'Miscellaneous' || items.length > 0)
-    .map(([categoryName, items]) => ({
-      name: categoryName,
-      items: items,
-    }));
-  
-  return result;
-};
-
-// Sort grocery items alphabetically (flatten all categories)
-const sortGroceryItemsAlphabetically = (groceryCategories: GroceryCategory[]): GroceryCategory[] => {
-  // Flatten all items from all categories
-  const allItems = groceryCategories.flatMap(category => category.items);
-  
-  // Sort alphabetically by item name
-  const sortedItems = allItems.sort((a, b) => a.name.localeCompare(b.name));
-  
-  // Return as a single "All Items" category
-  const result = [{
-    name: 'All Items',
-    items: sortedItems
-  }];
-  
-  return result;
-};
-
-// Filter out household staples from grocery list
-const filterHouseholdStaples = (
-  categories: GroceryCategory[], 
-  enabled: boolean, 
-  selectedStaples: string[]
-): GroceryCategory[] => {
-  if (!enabled || selectedStaples.length === 0) {
-    return categories;
-  }
-  
-  return categories.map(category => ({
-    ...category,
-    items: category.items.filter(item => {
-      // DEFENSIVE: Check if item and item.name exist and are strings
-      if (!item || typeof item.name !== 'string') {
-        console.warn('[MiseScreen] Invalid item in filterHouseholdStaples:', item);
-        return true; // Keep the item if we can't validate it
-      }
-      
-      const itemName = item.name.toLowerCase().trim();
-      const isStaple = selectedStaples.some(staple => {
-        // DEFENSIVE: Check if staple exists and is a string
-        if (!staple || typeof staple !== 'string') {
-          console.warn('[MiseScreen] Invalid staple in filterHouseholdStaples:', staple);
-          return false; // Skip this staple comparison
-        }
-        
-        const stapleName = staple.toLowerCase().trim();
-        
-        // DEBUG: Log filtering decisions for parsley and red pepper flakes
-        if (itemName.includes('parsley') || itemName.includes('pepper')) {
-          console.log('[MiseScreen] 🔍 DEBUG: Checking staple filter for:', {
-            itemName,
-            stapleName,
-            willBeFiltered: false // We'll update this below
-          });
-        }
-        
-        // Special handling for pepper types - match pepper variations but not vegetable peppers
-        if (stapleName === 'black pepper' || stapleName === 'ground pepper') {
-          const vegetablePeppers = ['bell pepper', 'jalapeño', 'jalapeno', 'poblano', 'serrano', 'habanero', 'chili pepper', 'hot pepper', 'sweet pepper'];
-          const isVegetablePepper = vegetablePeppers.some(vegPepper => itemName.includes(vegPepper));
-          
-          if (isVegetablePepper) {
-            return false; // Don't filter out vegetable peppers
-          }
-          
-          // Check for pepper variations that should be filtered
-          const pepperVariations = ['freshly ground pepper', 'ground black pepper', 'black pepper', 'ground pepper'];
-          const isPepperVariation = pepperVariations.some(pepper => itemName.includes(pepper));
-          
-          // Special case for standalone "pepper" - only match if it's exactly "pepper" or ends with " pepper"
-          // This prevents matching "bell pepper", "jalapeño pepper", etc.
-          const isStandalonePepper = itemName === 'pepper' || itemName.endsWith(' pepper');
-          
-          return isPepperVariation || isStandalonePepper;
-        }
-          
-        // Special handling for salt - match all salt types
-        if (stapleName === 'salt') {
-          const saltVariations = ['salt', 'kosher salt', 'sea salt', 'table salt', 'iodized salt'];
-          return saltVariations.some(salt => itemName.includes(salt));
-        }
-        
-        // Special handling for flour - match flour variations
-        if (stapleName === 'all purpose flour' || stapleName === 'all-purpose flour') {
-          const flourVariations = ['all purpose flour', 'all-purpose flour', 'unbleached all purpose flour', 'unbleached all-purpose flour'];
-          return flourVariations.some(flour => itemName.includes(flour));
-        }
-        
-        // For other staples, do exact or substring matching
-        return itemName === stapleName || itemName.includes(stapleName);
-        
-        return false;
-      });
-      
-      // DEBUG: Log the final filtering decision for parsley and red pepper flakes
-      if (itemName.includes('parsley') || itemName.includes('pepper')) {
-        console.log('[MiseScreen] 🔍 DEBUG: Final filtering decision for:', {
-          itemName,
-          isStaple,
-          willBeKept: !isStaple,
-          selectedStaples
-        });
-      }
-      
-      return !isStaple;
-    })
-  })).filter(category => category.name === 'Miscellaneous' || category.items.length > 0); // Keep Miscellaneous even if empty
-};
-
 export default function MiseScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -415,19 +78,10 @@ export default function MiseScreen() {
   const { track } = useAnalytics();
   const { hasResumableSession, state: cookingState, invalidateSession, initializeSessions, selectMiseRecipe } = useCooking();
   const [miseRecipes, setMiseRecipes] = useState<MiseRecipe[]>([]);
-  const [groceryList, setGroceryList] = useState<GroceryCategory[]>([]);
-  const [manualItems, setManualItems] = useState<ManualGroceryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [pantryVisible, setPantryVisible] = useState(false);
 
-  // Inline add state (replaces modal)
-  const [inlineAddCategory, setInlineAddCategory] = useState<string | null>(null);
-  const [inlineAddText, setInlineAddText] = useState<string>('');
-  const [sortMode, setSortMode] = useState<'category' | 'alphabetical'>('category');
-  const [staplesModalVisible, setStaplesModalVisible] = useState(false);
-  const [staplesEnabled, setStaplesEnabled] = useState(false);
-  const [selectedStaples, setSelectedStaples] = useState<string[]>([]);
-  
   // Folder picker modal state
   const [showFolderPicker, setShowFolderPicker] = useState(false);
   const [selectedRecipeForFolder, setSelectedRecipeForFolder] = useState<MiseRecipe | null>(null);
@@ -435,108 +89,25 @@ export default function MiseScreen() {
   // Removed caching strategy - always fetch fresh data for consistency
 
 
-  // FlatList ref for keyboard handling and scrolling
-  const groceryListRef = useRef<FlatList>(null);
+  // Prep ScrollView ref + Groceries offset, for scrolling the add-item input into view
+  const scrollRef = useRef<ScrollView>(null);
+  const groceriesY = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
+  const focusedOnceRef = useRef(false);
 
-  // Load manual items from storage on component mount
-  const loadManualItemsFromStorage = useCallback(async () => {
-    console.log('[MiseScreen] 📖 Loading manual items from storage...');
-    try {
-      const items = await loadManualItems();
-      setManualItems(items);
-      console.log('[MiseScreen] ✅ Loaded', items.length, 'manual items');
-    } catch (error) {
-      if (session?.user?.id) {
-        logger.error('Mise manual items load error', {
-          scope: 'mise',
-          error: error instanceof Error ? error.message : String(error),
-          error_stack: error instanceof Error ? error.stack : undefined,
-          user_id: session.user.id,
-        });
-      }
-      setManualItems([]);
-      console.log('[MiseScreen] ❌ Error loading manual items, set to empty');
-    }
-  }, []);
-
-  // Load sort mode preference from storage (deprecated; always category)
-  const loadSortModeFromStorage = useCallback(async () => {
-    setSortMode('category');
-  }, []);
-
-  // Save sort mode preference (deprecated no-op)
-  const saveSortModeToStorage = useCallback(async (_mode: 'category' | 'alphabetical') => {
-    // no-op; alphabetical sorting removed
-  }, []);
-
-  // Load household staples preferences from storage
-  const loadStaplesPreferences = useCallback(async () => {
-    try {
-      const [enabledStored, staplesStored] = await Promise.all([
-        AsyncStorage.getItem(STAPLES_ENABLED_KEY),
-        AsyncStorage.getItem(HOUSEHOLD_STAPLES_KEY),
-      ]);
-      
-      if (enabledStored !== null) {
-        setStaplesEnabled(enabledStored === 'true');
-      }
-      
-      if (staplesStored) {
-        const staples = JSON.parse(staplesStored);
-        setSelectedStaples(staples);
-      }
-    } catch (error) {
-      // Track error without causing re-renders
-      if (session?.user?.id) {
-        logger.error('Mise staples preferences load error', {
-          scope: 'mise',
-          error: error instanceof Error ? error.message : String(error),
-          error_stack: error instanceof Error ? error.stack : undefined,
-          user_id: session.user.id,
-        });
-      }
-    }
-  }, []); // Remove dependencies to prevent infinite re-renders
-
-  // Save household staples preferences to storage
-  const saveStaplesPreferences = useCallback(async (enabled: boolean, staples: string[]) => {
-    try {
-      await Promise.all([
-        AsyncStorage.setItem(STAPLES_ENABLED_KEY, enabled.toString()),
-        AsyncStorage.setItem(HOUSEHOLD_STAPLES_KEY, JSON.stringify(staples)),
-      ]);
-    } catch (error) {
-      // Track error without causing re-renders
-      if (session?.user?.id) {
-        logger.error('Mise staples preferences save error', {
-          scope: 'mise',
-          error: error instanceof Error ? error.message : String(error),
-          error_stack: error instanceof Error ? error.stack : undefined,
-          user_id: session.user.id,
-          enabled,
-          staples_count: staples.length,
-        });
-      }
-    }
-  }, []); // Remove dependencies to prevent infinite re-renders
-
-  // Load preferences on component mount
-  useEffect(() => {
-    loadManualItemsFromStorage();
-    loadSortModeFromStorage();
-    loadStaplesPreferences();
-  }, [loadManualItemsFromStorage, loadSortModeFromStorage, loadStaplesPreferences]);
+  // One-time move of on-device pantry/manual items to the server
+  usePantryInit();
 
   // Keep screen awake when grocery list has items to prevent battery drain
+  const { data: groceryData } = useGroceryList();
+  const hasGroceryRows = countRows(groceryData) > 0;
   useEffect(() => {
-    if (groceryList.length > 0) {
+    if (hasGroceryRows) {
       const { activateKeepAwakeAsync, deactivateKeepAwake } = require('expo-keep-awake');
       activateKeepAwakeAsync();
       return () => deactivateKeepAwake();
     }
-  }, [groceryList.length]);
-
-  // Removed loadCachedMiseData function - always fetch fresh data
+  }, [hasGroceryRows]);
 
   const fetchMiseDataFromAPI = useCallback(async () => {
     const startTime = performance.now();
@@ -545,12 +116,12 @@ export default function MiseScreen() {
       console.warn('[MiseScreen] No user session found. Skipping fetch.');
       setIsLoading(false);
       setMiseRecipes([]);
-      setGroceryList([]);
       setError('Please log in to access your prep station.');
       return;
     }
 
-    setIsLoading(true);
+    // Full-screen spinner only on the first load; later focus refreshes are silent.
+    if (!hasLoadedOnceRef.current) setIsLoading(true);
     setError(null);
 
     try {
@@ -558,99 +129,23 @@ export default function MiseScreen() {
       if (!backendUrl) {
         throw new Error('API configuration error. Please check your environment variables.');
       }
-      
+
       const headers = {
         'Authorization': `Bearer ${session.access_token}`,
         'Content-Type': 'application/json',
       };
 
-      // First fetch recipes to ensure they exist
       const recipesResponse = await fetch(`${backendUrl}/api/mise/recipes?userId=${session.user.id}`, { headers });
 
       if (!recipesResponse.ok) {
         throw new Error(`Failed to fetch mise recipes: ${recipesResponse.statusText}`);
       }
-      
-      // Small delay to ensure database consistency
-      await new Promise(resolve => setTimeout(resolve, 100));
-      
-      // Then fetch grocery list based on those recipes
-        const groceryResponse = await fetch(`${backendUrl}/api/mise/grocery-list?userId=${session.user.id}`, { headers });
 
-      if (!groceryResponse.ok) {
-        throw new Error(`Failed to fetch grocery list: ${groceryResponse.statusText}`);
-      }
-      
-      const [recipesData, groceryData] = await Promise.all([
-        recipesResponse.json(),
-        groceryResponse.json(),
-      ]);
-
-      // Debug: Log the raw response before any processing
-      console.log('[MiseScreen] 🔍 RAW API RESPONSE DEBUG:', {
-        groceryResponseStatus: groceryResponse.status,
-        groceryResponseOk: groceryResponse.ok,
-        groceryDataKeys: Object.keys(groceryData || {}),
-        groceryDataItemsLength: Array.isArray(groceryData?.items) ? groceryData.items.length : 'not array',
-        groceryDataItemsType: typeof groceryData?.items,
-        groceryDataItems: groceryData?.items || 'no items property'
-      });
-
-      // Debug logging for backend data
-      console.log('[MiseScreen] 🛒 Raw grocery data from server:', {
-        totalItems: groceryData?.items?.length || 0,
-        allItems: groceryData?.items?.map((item: any) => ({
-          item_name: item.item_name,
-          quantity_amount: item.quantity_amount,
-          quantity_unit: item.quantity_unit,
-          grocery_category: item.grocery_category
-        })) || [],
-        responseKeys: Object.keys(groceryData || {}),
-        hasItems: !!groceryData?.items,
-        itemsType: typeof groceryData?.items,
-        itemsLength: Array.isArray(groceryData?.items) ? groceryData.items.length : 'not array'
-      });
-      
-      // Debug: Check for parsley and red pepper flakes in raw server data
-      if (groceryData?.items) {
-        const parsleyItems = groceryData.items.filter((item: any) =>
-          (item.item_name || '').toLowerCase().includes('parsley')
-        );
-        const pepperItems = groceryData.items.filter((item: any) =>
-          (item.item_name || '').toLowerCase().includes('pepper')
-        );
-        
-        console.log('[MiseScreen] 🌿🌶️ Parsley/Pepper items in raw server data:', {
-          parsleyItems: parsleyItems.map((item: any) => ({
-            item_name: item.item_name,
-            quantity_amount: item.quantity_amount,
-            quantity_unit: item.quantity_unit,
-            grocery_category: item.grocery_category
-          })),
-          pepperItems: pepperItems.map((item: any) => ({
-            item_name: item.item_name,
-            quantity_amount: item.quantity_amount,
-            quantity_unit: item.quantity_unit,
-            grocery_category: item.grocery_category
-          }))
-        });
-        
-        const eggItems = groceryData.items.filter((item: any) =>
-          (item.item_name || item.name || '').toLowerCase().includes('egg')
-        );
-      }
+      const recipesData = await recipesResponse.json();
 
       const fetchedRecipes = recipesData?.recipes || [];
 
-      const recipeCategorizedList = convertToGroceryCategories(groceryData?.items || []);
-      const freshManualItems = await loadManualItems();
-      setManualItems(freshManualItems);
-      const mergedGroceryList = mergeManualItemsIntoCategories(recipeCategorizedList, freshManualItems);
-
-
-
       setMiseRecipes(fetchedRecipes);
-      setGroceryList(mergedGroceryList);
 
 
       // Check if cooking session needs invalidation due to recipe changes or modifications
@@ -762,6 +257,7 @@ export default function MiseScreen() {
       setError(errorMessage);
     } finally {
       setIsLoading(false);
+      hasLoadedOnceRef.current = true;
       const totalTime = performance.now() - startTime;
       logger.info('Mise data fetch performance', {
         scope: 'mise',
@@ -777,66 +273,13 @@ export default function MiseScreen() {
     await fetchMiseDataFromAPI();
   }, [fetchMiseDataFromAPI]);
 
-  // Silent grocery list refresh without affecting recipes display
-  const refreshGroceryListOnly = useCallback(async () => {
-    if (!session?.user?.id || !session.access_token) return;
-    
-    try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      if (!backendUrl) return;
-      
-      const groceryResponse = await fetch(
-        `${backendUrl}/api/mise/grocery-list?userId=${session.user.id}`, 
-        {
-          headers: {
-            'Authorization': `Bearer ${session.access_token}`,
-            'Content-Type': 'application/json',
-          },
-        }
-      );
-
-      if (groceryResponse.ok) {
-        const groceryData = await groceryResponse.json();
-        const recipeCategorizedList = convertToGroceryCategories(groceryData?.items || []);
-        const freshManualItems = await loadManualItems();
-        setManualItems(freshManualItems);
-        const mergedGroceryList = mergeManualItemsIntoCategories(recipeCategorizedList, freshManualItems);
-        setGroceryList(mergedGroceryList); // Only update grocery list, no loading states
-      } else {
-        if (session?.user?.id) {
-          logger.error('Mise grocery refresh error', {
-            scope: 'mise',
-            status_text: groceryResponse.statusText,
-            status: groceryResponse.status,
-            user_id: session.user.id,
-          });
-        }
-      }
-    } catch (error) {
-      if (session?.user?.id) {
-        logger.error('Mise grocery refresh exception', {
-          scope: 'mise',
-          error: error instanceof Error ? error.message : String(error),
-          error_stack: error instanceof Error ? error.stack : undefined,
-          user_id: session.user.id,
-        });
-      }
-      // Fail silently - recipe deletion was successful, just grocery refresh failed
-    }
-  }, []); // Remove dependencies to prevent infinite re-renders
-
   useFocusEffect(
     useCallback(() => {
-      // Always fetch fresh data to ensure deletion detection works properly
-      // Previous optimization skipped API calls from cook screen, but this prevented
-      // deletion detection when users deleted recipes and returned to cook
+      // Recipes may have been added or edited on other screens.
       fetchMiseData();
-      
-      // Also refresh grocery list to catch ingredient changes from recipe modifications
-      if (session?.user?.id && session.access_token) {
-        console.log('[MiseScreen] 🔄 Refreshing grocery list on focus to catch ingredient changes');
-        refreshGroceryListOnly();
-      }
+      // The grocery query already fetches on mount; refresh it on later visits.
+      if (focusedOnceRef.current) invalidateGrocery(session?.user?.id);
+      focusedOnceRef.current = true;
     }, []) // Remove dependencies to prevent infinite re-renders
   );
 
@@ -864,6 +307,7 @@ export default function MiseScreen() {
       setMiseRecipes((prev) =>
         prev.map((r) => (String(r.id) === String(recipeId) ? { ...r, is_completed: isCompleted } : r))
       );
+      invalidateGrocery(session.user.id);
       
       logger.info('Mise recipe completion updated', {
         scope: 'mise',
@@ -912,8 +356,8 @@ export default function MiseScreen() {
       // Update local recipes state immediately for instant UI feedback
       setMiseRecipes((prev) => prev.filter((r) => r.id !== recipeId));
 
-      // Silently refresh grocery list to ensure it reflects the deletion
-      await refreshGroceryListOnly();
+      // The grocery list is built from the menu; refetch it
+      invalidateGrocery(session.user.id);
 
       logger.info('Mise recipe deleted', {
         scope: 'mise',
@@ -931,470 +375,18 @@ export default function MiseScreen() {
       });
       handleError('Error', err);
     }
-  }, [session, showError, refreshGroceryListOnly, track]);
+  }, [session, showError, track]);
 
-  // Handle grocery item toggle
-  const handleGroceryToggle = useCallback((itemId: string) => {
-    // Optimistically update local state for instant feedback
-    const updatedList = [...groceryList];
-    
-    // Find item by ID instead of index for stable identification
-    let itemToUpdate: GroceryItem | null = null;
-    let categoryIndex = -1;
-    let itemIndex = -1;
-    
-    for (let i = 0; i < updatedList.length; i++) {
-      const category = updatedList[i];
-      const foundIndex = category.items.findIndex(item => item.id === itemId);
-      if (foundIndex !== -1) {
-        itemToUpdate = category.items[foundIndex];
-        categoryIndex = i;
-        itemIndex = foundIndex;
-        break;
-      }
-    }
-    
-    if (!itemToUpdate) return;
+  // Pantry modal (same button location as the old household-staples modal)
+  const handleOpenPantry = useCallback(() => setPantryVisible(true), []);
+  const handleClosePantry = useCallback(() => setPantryVisible(false), []);
 
-    const newCheckedState = !itemToUpdate.checked;
-    itemToUpdate.checked = newCheckedState;
-    setGroceryList(updatedList);
-
-    // Debounce the API call to prevent spamming while quickly checking items
-    const timerId = setTimeout(() => {
-      if (!session?.user?.id || !session.access_token) return;
-
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      if (!backendUrl) return;
-
-      fetch(`${backendUrl}/api/mise/grocery-item-state`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          userId: session.user.id,
-          itemName: itemToUpdate!.name,
-          isChecked: newCheckedState,
-        }),
-      }).catch(err => {
-        logger.error('Mise grocery item toggle error', {
-          scope: 'mise',
-          item_name: itemToUpdate!.name,
-          is_checked: newCheckedState,
-          error: err instanceof Error ? err.message : String(err),
-          error_stack: err instanceof Error ? err.stack : undefined,
-          user_id: session.user.id,
-        });
-        // Optionally, revert the optimistic update and show an error
-        handleError('Sync Error', err);
-        itemToUpdate!.checked = !newCheckedState;
-        setGroceryList([...groceryList]);
-      });
-    }, 500); // 500ms debounce
-
-    // Note: We don't clear the timeout on re-render because each toggle is independent.
-    // A more robust implementation might use a single, cancellable timeout for the whole list.
-  }, [groceryList, session?.user?.id, session?.access_token, showError]);
-
-  // Handle grocery sharing
-  const handleShareGrocery = useCallback(async () => {
-    try {
-      // Generate plain text format with clear intent
-      let plainText = `GROCERY LIST\n\n`;
-
-      // Add recipe titles if there are any recipes
-      if (miseRecipes.length > 0) {
-        plainText += `For these recipes:\n`;
-        miseRecipes.forEach(recipe => {
-          const title = recipe.title_override || recipe.prepared_recipe_data.title || 'Unknown Recipe';
-          plainText += `- ${title}\n`;
-        });
-        plainText += '\n';
-      }
-
-      // Use the same filtered list that's displayed (respects staples filter)  
-      let shareGroceryList = groceryList;
-      
-      // Apply staples filtering if enabled (same as display logic)
-      shareGroceryList = filterHouseholdStaples(shareGroceryList, staplesEnabled, selectedStaples);
-      
-      // Apply alphabetical sorting if enabled (same as display logic)
-      if (sortMode === 'alphabetical') {
-        shareGroceryList = sortGroceryItemsAlphabetically(shareGroceryList);
-      }
-
-      shareGroceryList.forEach(category => {
-        // Add category header
-        plainText += `${category.name.toUpperCase()}\n`;
-        
-        // Add items with clear checkbox intent
-        category.items.forEach(item => {
-          const checkbox = item.checked ? '✓' : '□';
-          const amount = item.amount ? `${formatAmountForGroceryDisplay(item.amount)}` : '';
-          const unitDisplay = getUnitDisplayName(item.unit as any, item.amount || 1);
-          const unit = unitDisplay ? ` ${unitDisplay}` : '';
-          
-          // Add "(as needed)" for items with no amount
-          const asNeededText = (!item.amount && !amount) ? '(as needed)' : '';
-          
-          // Build display text with preparation
-          const amountPart = `${amount}${unit}`;
-          const preparationPart = item.preparation || '';
-          
-          // Combine with proper comma handling
-          let displayText = item.name.toLowerCase();
-          if (amountPart && preparationPart) {
-            displayText = `${item.name.toLowerCase()} - ${amountPart}, ${preparationPart}`;
-          } else if (amountPart) {
-            displayText = `${item.name.toLowerCase()} - ${amountPart}`;
-          } else if (preparationPart) {
-            displayText = `${item.name.toLowerCase()} - ${preparationPart}`;
-          } else if (asNeededText) {
-            displayText = `${item.name.toLowerCase()} - ${asNeededText}`;
-          }
-          
-          plainText += `${checkbox} ${displayText}\n`;
-        });
-        
-        plainText += '\n'; // Add spacing between categories
-      });
-
-      // Add footer
-      plainText += '\nMade with help from Olea';
-
-      await Share.share({
-        message: plainText,
-        title: 'Grocery List',
-      });
-    } catch (error) {
-      logger.error('Mise grocery share error', {
-        scope: 'mise',
-        error: error instanceof Error ? error.message : String(error),
-        error_stack: error instanceof Error ? error.stack : undefined,
-        user_id: session?.user?.id,
-      });
-      handleError('Share Error', error);
-    }
-  }, [groceryList, miseRecipes, showError, staplesEnabled, selectedStaples, sortMode, track, session?.user?.id]);
-
-  // Manual item management functions
-  const handleAddManualItem = useCallback(async (category: string, itemText: string) => {
-    try {
-      const newItem = await addManualItem(category, itemText);
-
-      // Update manualItems state
-      setManualItems(prev => [...prev, newItem]);
-
-      // Inject directly into the existing groceryList — recipe items are untouched
-      const newGroceryItem: GroceryItem = {
-        id: newItem.id,
-        name: newItem.itemText,
-        amount: null,
-        unit: null,
-        category,
-        checked: false,
-        isManual: true,
-        preparation: null,
-      };
-      setGroceryList(prev => {
-        const categoryExists = prev.some(cat => cat.name === category);
-        if (categoryExists) {
-          return prev.map(cat =>
-            cat.name === category
-              ? { ...cat, items: [newGroceryItem, ...cat.items] }
-              : cat
-          );
-        }
-        return [...prev, { name: category, items: [newGroceryItem] }];
-      });
-    } catch (error) {
-      logger.error('Mise manual item add error', {
-        scope: 'mise',
-        category,
-        item_text: itemText,
-        error: error instanceof Error ? error.message : String(error),
-        error_stack: error instanceof Error ? error.stack : undefined,
-        user_id: session?.user?.id,
-      });
-      handleError('Error', error);
-    }
-  }, [session?.user?.id]);
-
-  const handleDeleteManualItem = useCallback(async (itemId: string) => {
-    try {
-      await deleteManualItem(itemId);
-
-      // Update manualItems state
-      setManualItems(prev => prev.filter(item => item.id !== itemId));
-
-      // Remove directly from groceryList — recipe items are untouched
-      setGroceryList(prev =>
-        prev.map(cat => ({
-          ...cat,
-          items: cat.items.filter(item => item.id !== itemId),
-        }))
-      );
-    } catch (error) {
-      logger.error('Mise manual item delete error', {
-        scope: 'mise',
-        item_id: itemId,
-        error: error instanceof Error ? error.message : String(error),
-        error_stack: error instanceof Error ? error.stack : undefined,
-        user_id: session?.user?.id,
-      });
-      handleError('Error', error);
-    }
-  }, [session?.user?.id]);
-
-  const handleClearAllManualItems = useCallback(async () => {
-    try {
-      await clearAllManualItems();
-
-      // Update manualItems state
-      setManualItems([]);
-
-      // Remove all manual items directly from groceryList — recipe items are untouched
-      setGroceryList(prev =>
-        prev.map(cat => ({
-          ...cat,
-          items: cat.items.filter(item => !item.isManual),
-        }))
-      );
-    } catch (error) {
-      logger.error('Mise manual items clear error', {
-        scope: 'mise',
-        error: error instanceof Error ? error.message : String(error),
-        error_stack: error instanceof Error ? error.stack : undefined,
-        user_id: session?.user?.id,
-      });
-      handleError('Error', error);
-    }
-  }, [session?.user?.id]);
-
-  // Inline add handlers
-  const handleStartInlineAdd = useCallback((categoryName: string) => {
-    setInlineAddCategory(categoryName);
-    setInlineAddText('');
-
-    // Scroll to the category being edited to ensure input is visible when keyboard opens
-    if (groceryListRef.current) {
-      // Find the index of the category being edited
-      const categoryIndex = groceryList.findIndex(category => category.name === categoryName);
-      if (categoryIndex !== -1) {
-        // Add a small delay to allow state to update before scrolling
-        setTimeout(() => {
-          groceryListRef.current?.scrollToIndex({
-            index: categoryIndex,
-            animated: true,
-            viewPosition: 0.3, // Position category at 30% from top to ensure input field is visible
-          });
-        }, 100);
-      }
-    }
-  }, [groceryList]);
-
-  const handleCancelInlineAdd = useCallback(() => {
-    setInlineAddCategory(null);
-    setInlineAddText('');
+  // Bring the add-item input above the keyboard
+  const handleStartGroceryAdd = useCallback(() => {
+    setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, groceriesY.current - SPACING.sm), animated: true });
+    }, 50);
   }, []);
-
-  const handleConfirmInlineAdd = useCallback(async () => {
-    if (!inlineAddCategory || !inlineAddText.trim()) {
-      setInlineAddCategory(null);
-      setInlineAddText('');
-      return;
-    }
-    await handleAddManualItem(inlineAddCategory, inlineAddText.trim());
-    setInlineAddCategory(null);
-    setInlineAddText('');
-  }, [inlineAddCategory, inlineAddText, handleAddManualItem]);
-
-  // Sort mode toggle (deprecated)
-  const handleToggleSortMode = useCallback(async () => {
-    setSortMode('category');
-  }, []);
-
-  // Household staples toggle
-  const handleToggleStaples = useCallback(async () => {
-    if (!staplesEnabled) {
-      // If enabling staples filter, open modal if no staples selected
-      if (selectedStaples.length === 0) {
-        setStaplesModalVisible(true);
-        return;
-      }
-    }
-    
-    const newEnabled = !staplesEnabled;
-    setStaplesEnabled(newEnabled);
-    await saveStaplesPreferences(newEnabled, selectedStaples);
-  }, [staplesEnabled, selectedStaples, saveStaplesPreferences]);
-
-  // Staples modal handlers
-  const handleOpenStaplesModal = useCallback(() => {
-    setStaplesModalVisible(true);
-  }, []);
-
-  const handleCloseStaplesModal = useCallback(() => {
-    setStaplesModalVisible(false);
-  }, []);
-
-  const handleStaplesChange = useCallback(async (staples: string[]) => {
-    setSelectedStaples(staples);
-    const enabled = staples.length > 0;
-    setStaplesEnabled(enabled);
-    await saveStaplesPreferences(enabled, staples);
-  }, [saveStaplesPreferences]);
-
-
-
-
-  // Render grocery category
-  const renderGroceryCategory = useCallback(({ item }: { item: GroceryCategory }) => {
-    // Separate checked and unchecked items, then sort alphabetically within each group
-    const uncheckedItems = item.items
-      .filter(item => !item.checked)
-      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-    const checkedItems = item.items
-      .filter(item => item.checked)
-      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-
-    // Helper function to render individual grocery item
-    const renderGroceryItem = (groceryItem: GroceryItem, index: number) => (
-      <TouchableOpacity
-        key={groceryItem.id}
-        style={[
-          styles.groceryItem
-        ]}
-        onPress={() => handleGroceryToggle(groceryItem.id)}
-        activeOpacity={0.8}
-      >
-        <View style={styles.groceryItemCheckbox}>
-          <MaterialCommunityIcons
-            name={groceryItem.checked ? "circle" : "circle-outline"}
-            size={20}
-            color={groceryItem.checked ? COLORS.textDark : COLORS.textMuted}
-          />
-        </View>
-
-        <View style={styles.groceryItemTextContainer}>
-          <Text
-            style={[
-              styles.groceryItemText,
-              groceryItem.checked && styles.groceryItemChecked
-            ]}
-          >
-            {(() => {
-              const ingredientName = groceryItem.name.toLowerCase();
-
-              // Manual items: show a consistent subtext
-              if (groceryItem.isManual) {
-                return `${ingredientName} (manually added)`;
-              }
-
-              const amountText = groceryItem.amount ? formatAmountForGroceryDisplay(groceryItem.amount) : '';
-              const unitText = groceryItem.unit ? ` ${groceryItem.unit}` : '';
-
-              // Add "(as needed)" for items with no amount
-              const asNeededText = (!groceryItem.amount && !amountText) ? '(as needed)' : '';
-
-              // Build subtext parts
-              const amountPart = `${amountText}${unitText}`;
-              const preparationPart = groceryItem.preparation || '';
-
-              // Combine with proper comma handling
-              let combinedText = ingredientName;
-              if (amountPart && preparationPart) {
-                combinedText = `${ingredientName} - ${amountPart}, ${preparationPart}`;
-              } else if (amountPart) {
-                combinedText = `${ingredientName} - ${amountPart}`;
-              } else if (preparationPart) {
-                combinedText = `${ingredientName} - ${preparationPart}`;
-              } else if (asNeededText) {
-                combinedText = `${ingredientName} - ${asNeededText}`;
-              }
-
-              return combinedText;
-            })()}
-          </Text>
-        </View>
-
-        {groceryItem.isManual && (
-          <TouchableOpacity
-            onPress={() => handleDeleteManualItem(groceryItem.id)}
-            style={styles.deleteManualButton}
-          >
-            <MaterialCommunityIcons name="close" size={16} color={COLORS.textMuted} />
-          </TouchableOpacity>
-        )}
-      </TouchableOpacity>
-    );
-
-    return (
-      <View style={styles.groceryCategory}>
-        <View style={styles.groceryCategoryHeader}>
-          <Text style={styles.groceryCategoryTitle}>{item.name}</Text>
-          {/* Hide add button in alphabetical mode since "All Items" isn't a real category */}
-          {sortMode === 'category' && (
-            <TouchableOpacity
-              onPress={() => handleStartInlineAdd(item.name)}
-              style={styles.addButton}
-            >
-              <MaterialCommunityIcons name="plus" size={20} color={COLORS.textDark} />
-            </TouchableOpacity>
-          )}
-        </View>
-
-        {/* Inline add row for this category - show at top when editing */}
-        {inlineAddCategory === item.name && (
-          <View style={[
-            styles.groceryItem
-          ]}>
-            <View style={styles.groceryItemCheckbox}>
-              <MaterialCommunityIcons
-                name="circle-outline"
-                size={20}
-                color={COLORS.textMuted}
-              />
-            </View>
-            <View style={[styles.groceryItemTextContainer, { flexDirection: 'row', alignItems: 'flex-start' }] }>
-              <TextInput
-                style={[styles.inlineTextInput, inlineAddText.length > 0 && styles.inlineTextInputTyped]}
-                value={inlineAddText}
-                onChangeText={setInlineAddText}
-                returnKeyType="done"
-                onSubmitEditing={handleConfirmInlineAdd}
-                multiline={false}
-                blurOnSubmit
-                autoFocus
-              />
-              <TouchableOpacity onPress={handleConfirmInlineAdd} style={styles.inlineIconButton}>
-                <MaterialCommunityIcons name="check" size={22} color={COLORS.textMuted} />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={handleCancelInlineAdd} style={styles.inlineIconButton}>
-                <MaterialCommunityIcons name="close" size={22} color={COLORS.textMuted} />
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        {/* Unchecked items (need to get) */}
-        {uncheckedItems.map((groceryItem, index) => {
-          return renderGroceryItem(groceryItem, index);
-        })}
-
-        {/* Checked items at the bottom */}
-        {checkedItems.length > 0 && (
-          <>
-            {checkedItems.map((groceryItem, index) => {
-              return renderGroceryItem(groceryItem, index);
-            })}
-          </>
-        )}
-      </View>
-    );
-  }, [handleGroceryToggle, handleStartInlineAdd, handleDeleteManualItem, inlineAddCategory, inlineAddText, handleConfirmInlineAdd, handleCancelInlineAdd, sortMode]);
 
   const renderContent = () => {
     if (isLoading) {
@@ -1451,7 +443,7 @@ export default function MiseScreen() {
 
     // Show premium content if user is premium
     return (
-      <ScrollView style={styles.combinedContent} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={scrollRef} style={styles.combinedContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {/* Action Buttons */}
         <TouchableOpacity
           style={styles.miseToolbarButton}
@@ -1463,7 +455,7 @@ export default function MiseScreen() {
 
         <TouchableOpacity
           style={styles.miseToolbarButtonSecond}
-          onPress={handleOpenStaplesModal}
+          onPress={handleOpenPantry}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
           <Text style={styles.miseToolbarButtonText}>Edit Pantry</Text>
@@ -1504,83 +496,8 @@ export default function MiseScreen() {
         </View>
 
         {/* Groceries Section */}
-        <View style={styles.sectionContainer}>
-          <View style={styles.sectionHeaderWithControls}>
-            <Text style={styles.sectionTitle}>Groceries</Text>
-            <TouchableOpacity
-              onPress={handleShareGrocery}
-              style={styles.shareIconButton}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <MaterialCommunityIcons name="share" size={16} color={COLORS.textDark} />
-            </TouchableOpacity>
-          </View>
-          <View style={styles.sectionDivider} />
-          
-          {(() => {
-            // Determine which data to use based on sort mode and staples filter
-            let displayGroceryList = groceryList;
-            
-            // First apply staples filtering if enabled
-            displayGroceryList = filterHouseholdStaples(displayGroceryList, staplesEnabled, selectedStaples);
-            
-            // Then apply sorting if alphabetical mode
-            if (sortMode === 'alphabetical') {
-              displayGroceryList = sortGroceryItemsAlphabetically(displayGroceryList);
-            }
-
-            // Always render the grocery list; ensure there's always a Miscellaneous category
-            if (displayGroceryList.length === 0) {
-              displayGroceryList = [{ name: 'Miscellaneous', items: [] }];
-            }
-
-            // DEBUG: Log what's actually being rendered
-            console.log('[MiseScreen] 🎨 FINAL RENDER: displayGroceryList', {
-              totalCategories: displayGroceryList.length,
-              categories: displayGroceryList.map(cat => ({
-                name: cat.name,
-                itemCount: cat.items.length,
-                items: cat.items.map(item => ({
-                  name: item.name,
-                  amount: item.amount,
-                  unit: item.unit
-                }))
-              }))
-            });
-
-            // DEBUG: Specifically look for parsley and pepper in final render
-            const allItemsInRender = displayGroceryList.flatMap(cat => cat.items);
-            const parsleyInRender = allItemsInRender.filter(item => 
-              item.name.toLowerCase().includes('parsley')
-            );
-            const pepperInRender = allItemsInRender.filter(item => 
-              item.name.toLowerCase().includes('pepper')
-            );
-            
-            console.log('[MiseScreen] 🌿🌶️ FINAL RENDER: Parsley/Pepper check', {
-              totalItemsInRender: allItemsInRender.length,
-              parsleyInRender: parsleyInRender.map(item => ({
-                name: item.name,
-                amount: item.amount,
-                unit: item.unit
-              })),
-              pepperInRender: pepperInRender.map(item => ({
-                name: item.name,
-                amount: item.amount,
-                unit: item.unit
-              }))
-            });
-
-            return (
-              <View style={styles.groceryListContainer}>
-                {displayGroceryList.map((category) => (
-                  <View key={`category-${category.name}-${category.items.length}`}>
-                    {renderGroceryCategory({ item: category })}
-                  </View>
-                ))}
-              </View>
-            );
-          })()}
+        <View onLayout={(e) => { groceriesY.current = e.nativeEvent.layout.y; }}>
+          <GroceryListSection onOpenPantry={handleOpenPantry} onStartAdd={handleStartGroceryAdd} />
         </View>
       </ScrollView>
     );
@@ -1764,15 +681,8 @@ export default function MiseScreen() {
       
 
 
-      {/* Household Staples Modal */}
-      <HouseholdStaplesModal
-        visible={staplesModalVisible}
-        onClose={handleCloseStaplesModal}
-        selectedStaples={selectedStaples}
-        onStaplesChange={handleStaplesChange}
-        staplesEnabled={staplesEnabled}
-        onStaplesToggle={handleToggleStaples}
-      />
+      {/* Pantry (items always left off the grocery list) */}
+      <PantryModal visible={pantryVisible} onClose={handleClosePantry} />
 
       {/* Folder Picker Modal for saving recipes */}
       <FolderPickerModal
@@ -1949,9 +859,6 @@ const styles = StyleSheet.create({
   recipeListContainer: {
     // No horizontal padding to keep cards full width
   },
-  groceryListContainer: {
-    // No horizontal padding to keep cards full width
-  },
 
   listContent: {
     paddingTop: SPACING.sm,
@@ -2117,116 +1024,8 @@ const styles = StyleSheet.create({
     textAlign: 'left',
   } as TextStyle,
 
-  groceryContainer: {
-    flex: 1,
-  } as ViewStyle,
-  groceryCategory: {
-    backgroundColor: 'transparent',
-    borderRadius: RADIUS.sm,
-    paddingVertical: SPACING.sm, // Consistent vertical padding
-    paddingHorizontal: 0, // Remove horizontal padding to match recipe width
-    marginBottom: SPACING.lg, // Increased spacing between categories
-    borderWidth: 0, // Remove borders between categories
-    ...SHADOWS.small,
-  } as ViewStyle,
-  groceryCategoryHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between', // Keep title left, "+" button right
-    alignItems: 'center',
-    marginBottom: 2, // Minimal spacing to sit on top of first row
-    width: '90%',
-    alignSelf: 'flex-start', // Left align to screen edge
-    marginLeft: '5%', // Offset to account for 90% width
-    paddingRight: 0, // Remove right padding to push "+" to right edge
-    borderBottomWidth: 1,
-    borderBottomColor: '#000000',
-  } as ViewStyle,
-  groceryCategoryTitle: {
-    fontFamily: FONT.family.graphikMedium,
-    fontSize: 20, // Slightly larger for better readability
-    fontWeight: '600',
-    lineHeight: FONT.lineHeight.normal,
-    color: COLORS.textDark,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  } as TextStyle,
-  addButton: {
-    padding: 0, // Remove padding to push button to right edge
-    borderRadius: RADIUS.sm,
-  } as ViewStyle,
-  groceryItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: SPACING.sm, // Reduced padding to make rows smaller
-    backgroundColor: 'transparent',
-    borderTopWidth: 1,
-    borderTopColor: 'transparent',
-    width: '90%',
-    alignSelf: 'flex-start', // Left align to screen edge
-    marginLeft: '5%', // Offset to account for 90% width
-  } as ViewStyle,
 
-  groceryItemCheckbox: {
-    marginRight: SPACING.sm,
-    alignSelf: 'flex-start',
-  } as ViewStyle,
 
-  groceryItemTextContainer: {
-    flex: 1,
-    flexDirection: 'column',
-  } as ViewStyle,
-  groceryItemText: {
-    ...bodyText,
-    fontSize: FONT.size.body,
-    color: COLORS.textDark,
-    lineHeight: 19, // Match recipe title lineHeight
-  } as TextStyle,
-  groceryItemSubtext: {
-    ...bodyText, // Match recipe subtext base styles
-    fontSize: FONT.size.caption, // Match recipe subtext fontSize
-    color: COLORS.textMuted,
-    fontWeight: '400', // Match recipe subtext fontWeight
-    marginTop: SPACING.xs, // Match recipe subtext marginTop
-    textAlign: 'left', // Match recipe subtext textAlign
-  } as TextStyle,
-  groceryItemPreparation: {
-    ...bodyText,
-    fontSize: FONT.size.caption - 1,
-    color: COLORS.textMuted,
-    fontStyle: 'italic',
-    marginTop: 2,
-  } as TextStyle,
-  groceryItemChecked: {
-    textDecorationLine: 'line-through',
-    color: COLORS.darkGray,
-  } as TextStyle,
-  deleteManualButton: {
-    padding: 0, 
-    marginLeft: SPACING.xs,
-  } as ViewStyle,
-  inlineTextInput: {
-    flex: 1,
-    fontFamily: FONT.family.body,
-    fontSize: FONT.size.body,
-    lineHeight: 19, 
-    borderWidth: 0,
-    borderColor: 'transparent',
-    borderRadius: 0,
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingHorizontal: 0,
-    color: COLORS.textDark,
-    backgroundColor: 'transparent',
-    textAlignVertical: 'top' as any, // Align to top like regular text
-  } as TextStyle,
-  // Style applied when text is present in inline input
-  inlineTextInputTyped: {
-    paddingTop: 0,
-  } as TextStyle,
-  inlineIconButton: {
-    padding: SPACING.xs,
-    marginLeft: SPACING.xs,
-  } as ViewStyle,
 
   cookingSessionButton: {
     height: 64,
@@ -2252,101 +1051,10 @@ const styles = StyleSheet.create({
   },
 
   
-  groceryControls: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: SPACING.sm,
-    paddingHorizontal: 0,
-  } as ViewStyle,
   
-  sortToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.sm,
-    flex: 1,
-    marginHorizontal: SPACING.xs,
-  } as ViewStyle,
   
-  sortToggleText: {
-    ...bodyText,
-    fontSize: FONT.size.caption,
-    color: COLORS.white,
-    marginLeft: SPACING.xs,
-    fontWeight: '500',
-  } as TextStyle,
 
 
-  shareButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.sm,
-    marginRight: SPACING.xs,
-  } as ViewStyle,
-  shareButtonText: {
-    ...bodyText,
-    fontSize: FONT.size.caption,
-    color: COLORS.white,
-    marginLeft: SPACING.xs,
-    fontWeight: '500',
-  } as TextStyle,
-  staplesButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.sm,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    marginLeft: 0,
-    minWidth: 120,
-  } as ViewStyle,
-  staplesButtonText: {
-    ...bodyText,
-    fontSize: FONT.size.caption,
-    color: COLORS.white,
-    fontWeight: '500',
-    minWidth: 0,
-    textAlign: 'center',
-  } as TextStyle,
-  staplesButtonDisabled: {
-    backgroundColor: COLORS.white,
-  } as ViewStyle,
-  staplesButtonTextDisabled: {
-    color: COLORS.primary,
-  } as TextStyle,
-  staplesSettingsButton: {
-    height: 32,
-    width: 32,
-    borderRadius: RADIUS.sm,
-    borderWidth: 0,
-    borderColor: 'transparent',
-    backgroundColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: SPACING.xs,
-  } as ViewStyle,
-  shareIconButton: {
-    height: 24,
-    width: 24,
-    borderRadius: RADIUS.sm,
-    borderWidth: 0,
-    borderColor: 'transparent',
-    backgroundColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 0,
-  } as ViewStyle,
 
   // Paywall styles
   paywallSection: {

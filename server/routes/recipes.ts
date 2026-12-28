@@ -18,6 +18,7 @@ import logger from '../lib/logger';
 import { recipeParseLimiter, recipeModifyLimiter } from '../lib/rateLimit';
 import { ParseErrorCode } from '../../common/types/errors';
 import { ImageData } from '../services/parseImageRecipe';
+import { prewarmRecipe } from '../grocery/resolver';
 
 // Helper function to merge substitutions from original recipe with LLM-generated ones
 function mergeSubstitutions(originalGroups: any[], modifiedGroups: any[], variationType: VariationType): any[] {
@@ -183,6 +184,9 @@ router.post('/parse', recipeParseLimiter, async (req: Request, res: Response) =>
       await saveToImported(userId, recipe.id);
     }
 
+    // Resolve grocery items now, while the user is already waiting on the import.
+    await prewarmRecipe(recipe, (req as any).id);
+
     res.json({
       message: `Recipe processing complete (${inputType}).`,
       inputType,
@@ -272,6 +276,9 @@ router.post('/parse-image', recipeParseLimiter, upload.single('image'), async (r
     if (userId && recipe?.id) {
       await saveToImported(userId, recipe.id);
     }
+
+    // Resolve grocery items now, while the user is already waiting on the import.
+    await prewarmRecipe(recipe, (req as any).id);
 
     res.json({
       message: `Image processing complete (${inputType}).`,
@@ -401,6 +408,9 @@ router.post('/parse-images', recipeParseLimiter, (req: Request, res: Response, n
     if (userId && recipe?.id) {
       await saveToImported(userId, recipe.id);
     }
+
+    // Resolve grocery items now, while the user is already waiting on the import.
+    await prewarmRecipe(recipe, (req as any).id);
 
     res.json({
       message: `Multi-page recipe processing complete.`,
@@ -1133,6 +1143,7 @@ router.post('/variations', recipeModifyLimiter, async (req: Request, res: Respon
     };
 
     logger.info({ requestId, recipeId, variationType }, '[variations] Returning modified recipe response');
+    await prewarmRecipe(modifiedRecipe.recipe_data, requestId);
 
     res.json({
       message: `Recipe variation (${variationType}) processed successfully`,
