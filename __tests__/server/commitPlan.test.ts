@@ -131,6 +131,7 @@ describe('planCommit: Prep and cook', () => {
       recipe: { type: 'none', id: 10 },
       saved: { type: 'insert', folderId: 5, title: 'Lemon pasta', appliedChanges: undefined },
       mise: null,
+      syncMise: [],
     });
   });
 
@@ -146,6 +147,41 @@ describe('planCommit: Prep and cook', () => {
     const r = planCommit({ source: { kind: 'mise', id: 7 }, folderId: 5 }, state({ base: myFork, mise: after, savedRows: [{ id: 's', folder_id: 5 }] }));
     expect(r.ok && r.plan.recipe).toEqual({ type: 'none', id: 20 });
     expect(r.ok && r.plan.saved).toMatchObject({ type: 'retarget', savedId: 's', folderId: null });
+  });
+});
+
+describe('planCommit: other Prep entries follow the saved version', () => {
+  const inPrep = (over: Partial<MiseRow> = {}) =>
+    mise({ id: 8, original_recipe_id: 20, applied_changes: {}, prepared_recipe_data: myFork.recipe_data, ...over });
+
+  it('editing a saved recipe updates its plain Prep entry (grocery list matches)', () => {
+    const swapped = recipe({ ingredientGroups: [{ name: null, ingredients: [{ name: 'black olives', amount: '0.5', unit: 'cup' }] }] });
+    const r = planCommit(
+      { source: { kind: 'recipe', id: 20 }, recipeData: swapped },
+      state({ base: myFork, savedRows: [{ id: 's', folder_id: 5 }], otherMiseRows: [inPrep({ title_override: 'Renamed in Prep' })] }),
+    );
+    expect(r.ok && r.plan.syncMise).toEqual([
+      { miseId: 8, data: expect.objectContaining({ ingredientGroups: swapped.ingredientGroups }), finalYield: '4 servings' },
+    ]);
+  });
+
+  it('keeps Prep entries that have their own scaling or swaps', () => {
+    const r = planCommit(
+      { source: { kind: 'recipe', id: 20 }, recipeData: edited },
+      state({ base: myFork, otherMiseRows: [inPrep({ applied_changes: { ingredientChanges: [], scalingFactor: 2 } })] }),
+    );
+    expect(r.ok && r.plan.syncMise).toEqual([]);
+  });
+
+  it('does not sync the Prep entry being saved, or when nothing changed', () => {
+    const own = inPrep({ id: 7 });
+    const fromPrep = planCommit(
+      { source: { kind: 'mise', id: 7 }, recipeData: edited },
+      state({ base: myFork, mise: own, otherMiseRows: [own] }),
+    );
+    expect(fromPrep.ok && fromPrep.plan.syncMise).toEqual([]);
+    const asIs = planCommit({ source: { kind: 'recipe', id: 20 }, folderId: 5 }, state({ base: myFork, otherMiseRows: [inPrep()] }));
+    expect(asIs.ok && asIs.plan.syncMise).toEqual([]);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   ImageStyle,
   KeyboardAvoidingView,
   Platform,
+  LayoutAnimation,
 } from 'react-native';
 import { COLORS, SPACING, RADIUS, BORDER_WIDTH } from '@/constants/theme';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -330,23 +331,20 @@ export default function MiseScreen() {
     };
 
     return (
-      // Swipe left to remove (the × still works too)
+      // Swipe left to remove: past the threshold it removes on release (the × still works too)
       <ReanimatedSwipeable
-        friction={2}
-        rightThreshold={80}
-        overshootRight={false}
+        friction={1.5}
+        rightThreshold={90}
+        dragOffsetFromRightEdge={12}
         childrenContainerStyle={{ backgroundColor: COLORS.background }}
         renderRightActions={() => (
-          <TouchableOpacity
-            style={styles.swipeRemoveAction}
-            onPress={() => handleDeleteRecipe(item.id)}
-            accessibilityLabel={`Remove ${displayTitle} from Prep`}
-          >
+          <View style={styles.swipeRemoveAction} accessibilityElementsHidden>
             <Text style={styles.swipeRemoveText}>Remove</Text>
-          </TouchableOpacity>
+          </View>
         )}
-        onSwipeableOpen={() => {
+        onSwipeableWillOpen={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          LayoutAnimation.configureNext(LayoutAnimation.create(200, 'easeInEaseOut', 'opacity'));
           handleDeleteRecipe(item.id);
         }}
       >
@@ -748,8 +746,9 @@ const styles = StyleSheet.create({
   swipeRemoveAction: {
     backgroundColor: COLORS.error,
     justifyContent: 'center',
-    alignItems: 'center',
-    width: 96,
+    alignItems: 'flex-end',
+    paddingHorizontal: SPACING.lg,
+    width: '100%',
   } as ViewStyle,
   swipeRemoveText: {
     color: '#FFFFFF',

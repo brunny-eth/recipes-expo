@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FolderPickerModal from '@/components/FolderPickerModal';
-import { fetchMiseRecipesFresh, invalidateMise } from '@/hooks/useSaved';
+import { fetchMiseRecipesFresh, invalidateMise, miseKey } from '@/hooks/useSaved';
+import { queryClient } from '@/lib/queryClient';
+import type { MiseRecipe } from '@/lib/mise';
 import { api } from '@/lib/api';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import { commitRecipeEdit } from '@/lib/recipeCommit';
@@ -1107,7 +1109,14 @@ export default function CookScreen() {
   const handleFinishRecipe = async () => {
     if (!finishPrompt) return;
     const { recipeId } = finishPrompt; // cook session id = Prep entry id
+    const userId = session?.user?.id ?? null;
     setFinishPrompt(null);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    // Off Prep (and the grocery list) right away, so Prep doesn't show it and then drop it.
+    queryClient.setQueryData<MiseRecipe[]>(miseKey(userId), (old) => old?.filter((r) => String(r.id) !== String(recipeId)));
+    const done = api(`/api/mise/recipes/${encodeURIComponent(recipeId)}/complete`, { method: 'PUT', body: { is_completed: true } });
+    // Let the dialog fade out before moving on.
+    await new Promise((resolve) => setTimeout(resolve, 220));
     const remaining = cookingContext.state.activeRecipes.filter((r) => r.recipeId !== recipeId);
     if (remaining.length > 0) {
       cookingContext.endSession(recipeId);
@@ -1117,13 +1126,12 @@ export default function CookScreen() {
       router.back();
     }
     try {
-      await api(`/api/mise/recipes/${encodeURIComponent(recipeId)}/complete`, { method: 'PUT', body: { is_completed: true } });
-      showSuccess('Removed from Prep', 'Nice cooking!', 1500);
+      await done;
     } catch (error) {
       logger.error('Finish recipe failed', { errorMessage: error instanceof Error ? error.message : String(error), recipeId });
       errorModalContext.showError?.('Error', "Couldn't remove it from Prep. You can remove it there.");
     } finally {
-      invalidateMise(session?.user?.id);
+      invalidateMise(userId);
     }
   };
 
@@ -1485,8 +1493,8 @@ export default function CookScreen() {
         <ConfirmationModal
           visible={!!finishPrompt}
           title="Finished cooking?"
-          message={`Remove "${finishPrompt?.title ?? ''}" from Prep? It comes off your grocery list too.`}
-          confirmLabel="Remove from Prep"
+          message={`Take "${finishPrompt?.title ?? ''}" off Prep and your grocery list?`}
+          confirmLabel="Remove"
           cancelLabel="Keep"
           onConfirm={handleFinishRecipe}
           onCancel={() => setFinishPrompt(null)}

@@ -11,6 +11,9 @@
  *    (folder_required) so the client can ask where to save it.
  *  - Prep entry (when saving from Prep/cook): repointed to the result, with the saved
  *    data as its prepared copy and no extra changes on top.
+ *  - The user's other Prep entries for the same recipe (e.g. added from the folder, then
+ *    the recipe was edited) follow the saved version, so cook mode and the grocery list
+ *    match it. Entries with their own scaling or swaps keep their version.
  */
 
 export type CommitSource = { kind: 'recipe'; id: number } | { kind: 'mise'; id: number };
@@ -49,6 +52,8 @@ export type CommitState = {
   mise: MiseRow | null;
   /** The user's folder entries whose base is this recipe (any order). */
   savedRows: SavedRow[];
+  /** The user's active Prep entries whose base is this recipe (may include `mise`). */
+  otherMiseRows?: MiseRow[];
 };
 
 export type CommitPlan = {
@@ -61,6 +66,8 @@ export type CommitPlan = {
     | { type: 'insert'; folderId: number; title: string | null; appliedChanges?: unknown }
     | { type: 'none' };
   mise: { miseId: number; data: Record<string, any>; title: string | null; finalYield: string | null } | null;
+  /** Other Prep entries to point at the saved version (applied after the transaction). */
+  syncMise: { miseId: number; data: Record<string, any>; finalYield: string | null }[];
 };
 
 export type PlanResult = { ok: true; plan: CommitPlan } | { ok: false; error: 'folder_required' | 'no_recipe_data' };
@@ -68,6 +75,11 @@ export type PlanResult = { ok: true; plan: CommitPlan } | { ok: false; error: 'f
 /** Prep entry has nothing on top of its base recipe (no swaps, no scaling, no rename). */
 export function miseHasNoChanges(mise: MiseRow): boolean {
   if (mise.title_override && mise.title_override !== mise.prepared_recipe_data?.title) return false;
+  return miseHasNoIngredientChanges(mise);
+}
+
+/** Prep entry has no swaps or scaling of its own (a title override doesn't matter here). */
+export function miseHasNoIngredientChanges(mise: MiseRow): boolean {
   const c: any = mise.applied_changes;
   if (c == null) return true;
   if (Array.isArray(c)) return c.length === 0;
@@ -140,5 +152,13 @@ export function planCommit(req: CommitRequest, state: CommitState): PlanResult {
         }
       : null;
 
-  return { ok: true, plan: { recipe, saved, mise: miseWrite } };
+  const finalYield = typeof data.recipeYield === 'string' ? data.recipeYield : null;
+  const syncMise: CommitPlan['syncMise'] =
+    recipe.type === 'none'
+      ? []
+      : (state.otherMiseRows ?? [])
+          .filter((m) => m.id !== mise?.id && miseHasNoIngredientChanges(m))
+          .map((m) => ({ miseId: m.id, data, finalYield }));
+
+  return { ok: true, plan: { recipe, saved, mise: miseWrite, syncMise } };
 }

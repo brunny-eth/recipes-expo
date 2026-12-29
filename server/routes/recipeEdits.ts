@@ -85,11 +85,20 @@ router.post('/commit', async (req: Request, res: Response) => {
       .eq('base_recipe_id', baseId);
     if (savedErr) throw savedErr;
 
+    const { data: otherMiseRows, error: otherMiseErr } = await db
+      .from('user_mise_recipes')
+      .select('id, original_recipe_id, prepared_recipe_data, applied_changes, title_override, final_yield')
+      .eq('user_id', userId)
+      .eq('original_recipe_id', baseId)
+      .eq('is_completed', false);
+    if (otherMiseErr) throw otherMiseErr;
+
     const result = planCommit(parsed, {
       userId,
       base: base as BaseRecipeRow,
       mise,
       savedRows: (savedRows ?? []) as SavedRow[],
+      otherMiseRows: (otherMiseRows ?? []) as MiseRow[],
     });
     if (!result.ok) {
       if (result.error === 'folder_required') {
@@ -98,7 +107,8 @@ router.post('/commit', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Recipe data is missing.' });
     }
 
-    const { data: out, error: rpcErr } = await db.rpc('commit_recipe_edit', { p_user_id: userId, p_plan: result.plan });
+    const { syncMise, ...plan } = result.plan;
+    const { data: out, error: rpcErr } = await db.rpc('commit_recipe_edit', { p_user_id: userId, p_plan: plan });
     if (rpcErr) {
       logger.error({ requestId, err: rpcErr, plan: { recipe: result.plan.recipe.type, saved: result.plan.saved.type } }, 'commit_recipe_edit failed');
       if (rpcErr.code === 'P0002') return res.status(404).json({ error: 'That recipe or folder no longer exists.' });
@@ -106,6 +116,23 @@ router.post('/commit', async (req: Request, res: Response) => {
     }
 
     const recipeId = Number((out as any).recipeId);
+
+    // Other Prep entries for this recipe follow the saved version (grocery list, cook mode).
+    // Best effort: the save itself already succeeded.
+    for (const m of syncMise) {
+      const { error } = await db
+        .from('user_mise_recipes')
+        .update({
+          original_recipe_id: recipeId,
+          prepared_recipe_data: { ...m.data, id: recipeId },
+          applied_changes: {},
+          ...(m.finalYield ? { final_yield: m.finalYield } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', m.miseId)
+        .eq('user_id', userId);
+      if (error) logger.error({ requestId, err: error, miseId: m.miseId }, 'Prep sync after commit failed');
+    }
     const { data: row, error: rowErr } = await db
       .from('processed_recipes_cache')
       .select('id, is_user_modified, parent_recipe_id, recipe_data')
@@ -114,7 +141,7 @@ router.post('/commit', async (req: Request, res: Response) => {
     if (rowErr) throw rowErr;
 
     logger.info(
-      { requestId, userId, source: parsed.source, recipe: result.plan.recipe.type, saved: result.plan.saved.type, mise: !!result.plan.mise, recipeId },
+      { requestId, userId, source: parsed.source, recipe: result.plan.recipe.type, saved: result.plan.saved.type, mise: !!result.plan.mise, synced: syncMise.length, recipeId },
       'Recipe edit committed',
     );
     res.json({

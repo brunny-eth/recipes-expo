@@ -34,7 +34,7 @@ import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
 import { moveRecipesToFolder, unsaveRecipes } from '@/lib/savedRecipes';
 import { useQueryClient } from '@tanstack/react-query';
-import { ActionSheetIOS } from 'react-native';
+import ActionMenu from '@/components/ActionMenu';
 import * as Haptics from 'expo-haptics';
 import { api, isApiError } from '@/lib/api';
 import { SavedFolderDetail, SavedRecipe, filterSavedRecipes } from '@/lib/saved';
@@ -474,7 +474,8 @@ export default function SavedFolderDetailScreen() {
               originalRecipeId: recipe.base_recipe_id,
               preparedRecipeData: recipeData,
               titleOverride: recipe.title_override,
-              appliedChanges: recipe.applied_changes || {},
+              // The saved recipe already includes its changes; Prep adds nothing on top.
+              appliedChanges: {},
             },
           });
           return 'added' as const;
@@ -525,25 +526,29 @@ export default function SavedFolderDetailScreen() {
   }, [session, selectedRecipes, savedRecipes, router, addToPrep, showSuccess]);
 
   // Long-press a recipe: quick actions without opening it
+  const [menuRecipe, setMenuRecipe] = useState<SavedRecipe | null>(null);
   const handleRecipeLongPress = useCallback((item: SavedRecipe) => {
     if (isSelectionMode) return;
-    const title = item.title_override || item.processed_recipes_cache?.recipe_data?.title || 'Recipe';
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    ActionSheetIOS.showActionSheetWithOptions(
-      { title, options: ['Add to Prep', 'Move to Another Folder', 'Cancel'], cancelButtonIndex: 2 },
-      async (index) => {
-        if (index === 0) {
-          const { added, duplicates } = await addToPrep([item]);
-          if (added) showSuccess('Added to Prep', `${title} is ready to cook.`, 1800);
-          else if (duplicates) showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
-          else setError('Could not add it to Prep. Please try again.');
-        } else if (index === 1) {
-          setSelectedRecipes(new Set([item.base_recipe_id]));
-          setShowFolderPicker(true);
-        }
-      },
-    );
-  }, [isSelectionMode, addToPrep, showSuccess]);
+    setMenuRecipe(item);
+  }, [isSelectionMode]);
+  const menuTitle = menuRecipe
+    ? menuRecipe.title_override || menuRecipe.processed_recipes_cache?.recipe_data?.title || 'Recipe'
+    : '';
+  const handleMenuAddToPrep = useCallback(async () => {
+    if (!menuRecipe) return;
+    const title = menuTitle;
+    const { added, duplicates } = await addToPrep([menuRecipe]);
+    if (added) showSuccess('Added to Prep', `${title} is ready to cook.`, 1800);
+    else if (duplicates) showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
+    else setError('Could not add it to Prep. Please try again.');
+  }, [menuRecipe, menuTitle, addToPrep, showSuccess]);
+  const handleMenuMove = useCallback(() => {
+    if (!menuRecipe) return;
+    setSelectedRecipes(new Set([menuRecipe.base_recipe_id]));
+    // Let the menu fade out before the folder picker opens
+    setTimeout(() => setShowFolderPicker(true), 250);
+  }, [menuRecipe]);
 
   // Render recipe item
   const renderRecipeItem = useCallback(({ item, index }: { item: SavedRecipe; index: number }) => {
@@ -937,6 +942,16 @@ export default function SavedFolderDetailScreen() {
         {renderContent()}
       </View>
       
+      <ActionMenu
+        visible={!!menuRecipe}
+        title={menuTitle}
+        onClose={() => setMenuRecipe(null)}
+        actions={[
+          { label: 'Add to Prep', icon: 'silverware-fork-knife', onPress: handleMenuAddToPrep },
+          { label: 'Move to another folder', icon: 'folder-move-outline', onPress: handleMenuMove },
+        ]}
+      />
+
       {/* Folder Picker Modal for moving recipes */}
       <FolderPickerModal
         visible={showFolderPicker}
