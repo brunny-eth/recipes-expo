@@ -91,6 +91,8 @@ import CollapsibleSection from '@/components/CollapsibleSection';
 import IngredientList from '@/components/recipe/IngredientList';
 import ServingScaler from '@/components/recipe/ServingScaler';
 import { commitRecipeEdit } from '@/lib/recipeCommit';
+import { getRecipe } from '@/hooks/useRecipe';
+import { SummaryEntryFields, loadMiseEntry, loadSavedEntry, miseEntryFields, savedEntryFields } from '@/lib/summaryEntry';
 import { invalidateMise, invalidateSaved } from '@/hooks/useSaved';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import WorkingOverlay from '@/components/WorkingOverlay';
@@ -278,21 +280,20 @@ export default function RecipeSummaryScreen() {
   const insets = useSafeAreaInsets();
   const cookingContext = useCooking();
 
-  // ✅ FIX: Extract recipeId from params and convert to numeric
+  // Navigation passes ids; the Prep / folder entry is looked up by id (lib/summaryEntry.ts).
+  // Older callers (and new recipes without an id) may still pass recipeData/appliedChanges/
+  // titleOverride as params; those win when present.
   const recipeId = params.recipeId;
-  const entryPoint = params.entryPoint || 'new'; // Default to 'new' for backward compatibility
-  const miseRecipeId = params.miseRecipeId; // Store the mise recipe ID for modifications
-  const folderId = params.folderId; // Store folderId for saved recipes
-  const appliedChanges = params.appliedChanges; // Store appliedChanges
-  const originalRecipeData = params.originalRecipeData; // Store originalRecipeData
-  const titleOverride = params.titleOverride; // Store titleOverride
-  const inputType = params.inputType; // Store inputType
-  const from = params.from; // Store from
-  const isModified = params.isModified; // Store isModified
-  const finalYield = params.finalYield; // Store finalYield
-  const slug = params.slug; // Store slug for deep link support
+  const entryPoint = params.entryPoint || 'new';
+  const miseRecipeId = params.miseRecipeId;
+  const folderId = params.folderId;
+  const inputType = params.inputType;
+  const slug = params.slug;
   const numericId = Number(recipeId);
-  
+  const [entry, setEntry] = useState<SummaryEntryFields>({});
+  const appliedChangesParam = params.appliedChanges ?? entry.appliedChanges;
+  const titleOverrideParam = params.titleOverride ?? entry.titleOverride;
+
   // Track fetched slugs to prevent re-fetching
   const [fetchedSlugs, setFetchedSlugs] = useState<Set<string>>(new Set());
   
@@ -305,18 +306,6 @@ export default function RecipeSummaryScreen() {
     return recipe?.id || null;
   };
   
-  // Extract and validate entryPoint with logging
-  const entryPointValue = entryPoint || 'new'; // Default to 'new' for backward compatibility
-  const miseRecipeIdValue = miseRecipeId; // Store the mise recipe ID for modifications
-  const folderIdValue = folderId; // Store folderId for saved recipes
-  const appliedChangesValue = appliedChanges; // Store appliedChanges
-  const originalRecipeDataValue = originalRecipeData; // Store originalRecipeData
-  const titleOverrideValue = titleOverride; // Store titleOverride
-  const inputTypeValue = inputType; // Store inputType
-  const fromValue = from; // Store from
-  const isModifiedValue = isModified; // Store isModified
-  const finalYieldValue = finalYield; // Store finalYield
-
   const [recipe, setRecipe] = useState<ParsedRecipe | null>(null);
   const [originalRecipe, setOriginalRecipe] = useState<ParsedRecipe | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -444,11 +433,11 @@ export default function RecipeSummaryScreen() {
   // Determine if we're viewing a saved recipe (clean display) vs actively editing (show indicators)
   // For mise recipes: we're actively editing even if appliedChanges exist in URL
   // The URL appliedChanges are just the baseline from existing mise recipe
-  const isViewingSavedRecipe = entryPoint !== 'mise' && !!params.appliedChanges;
+  const isViewingSavedRecipe = entryPoint !== 'mise' && !!appliedChangesParam;
   if (__DEV__) {
     console.log('[DEBUG] Entry point analysis:', {
       entryPoint,
-      hasAppliedChanges: !!params.appliedChanges,
+      hasAppliedChanges: !!appliedChangesParam,
       isViewingSavedRecipe,
       selectedScaleFactor,
       miseRecipeId,
@@ -506,7 +495,7 @@ export default function RecipeSummaryScreen() {
       currentUnsavedChanges,
       selectedScaleFactor,
       scaledIngredients,
-      skipTitleUpdate: !!params.titleOverride,
+      skipTitleUpdate: !!titleOverrideParam,
     });
     if (!request) return { instructions: current, newTitle: null };
     const result = await rewriteSteps(request);
@@ -518,58 +507,24 @@ export default function RecipeSummaryScreen() {
 
   // ✅ FIX: Function to fetch canonical recipe by ID
   const fetchCanonicalById = useCallback(async (id: number) => {
-    if (!session?.access_token) {
-      console.log('[Summary] No session, cannot fetch recipe');
-      return null;
-    }
+    if (!session?.access_token) return null;
     try {
-      console.log('[Summary] Loading by id:', id);
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      if (!backendUrl) {
-        console.error('[Summary] No backend URL configured');
-        return null;
-      }
-
-      const response = await fetch(`${backendUrl}/api/recipes/${id}`, {
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-        },
-      });
-
-      if (!response.ok) {
-        console.error('[Summary] Failed to fetch recipe:', response.status);
-        return null;
-      }
-
-      const data = await response.json();
-      console.log('[Summary] Successfully fetched recipe by ID:', data?.id);
-      console.log('[Summary] Full server response structure:', {
-        hasData: !!data,
-        dataKeys: Object.keys(data || {}),
-        recipeId: data?.id,
-        recipeDataId: data?.recipe_data?.id,
-        hasRecipeData: !!data?.recipe_data,
-        recipeDataKeys: data?.recipe_data ? Object.keys(data.recipe_data) : [],
-      });
-      
-      // Extract the actual recipe data from the response
+      // Cache first (seeded by the screen that opened us), else GET /api/recipes/:id
+      const data = await getRecipe(session.user?.id ?? null, id);
       const recipeData = data?.recipe_data;
       if (!recipeData) {
         console.error('[Summary] No recipe_data found in response');
         return null;
       }
-      
-      // Update cooking context with the fetched recipe
       if (cookingContext.updateRecipe && data?.id) {
         cookingContext.updateRecipe(data.id.toString(), recipeData);
       }
-      
-      return recipeData; // Return the actual recipe content, not the wrapper
+      return recipeData;
     } catch (error) {
       console.error('[Summary] Error fetching recipe by ID:', error);
       return null;
     }
-  }, [session?.access_token]); // Removed cookingContext dependency
+  }, [session?.access_token]);
 
   // Applies a load patch from domain/recipe/summaryLoad: only keys present in the patch are set.
   const applyLoadPatch = (patch: SummaryLoadPatch) => {
@@ -613,25 +568,50 @@ export default function RecipeSummaryScreen() {
         return;
       }
 
-      if (entryPoint === 'mise' && params.recipeData && numericId && !isNaN(numericId) && !params.originalRecipeData) {
+      // The Prep / folder entry, looked up by id when navigation didn't pass its fields.
+      let fields: SummaryEntryFields = {};
+      const userId = session?.user?.id;
+      if (userId && !params.recipeData) {
+        try {
+          if (entryPoint === 'mise' && miseRecipeId) {
+            const row = await loadMiseEntry(userId, miseRecipeId);
+            if (!row) {
+              handleError('Recipe Not Found', 'This recipe is no longer in Prep.');
+              setIsLoading(false);
+              return;
+            }
+            fields = miseEntryFields(row);
+          } else if (entryPoint === 'saved' && folderId && numericId) {
+            const row = await loadSavedEntry(userId, folderId, numericId);
+            if (row) fields = savedEntryFields(row);
+          }
+        } catch (err) {
+          console.error('[Summary] Could not load entry:', err);
+        }
+      }
+      setEntry(fields);
+      const recipeData = params.recipeData ?? fields.recipeData;
+      const appliedChangesJson = params.appliedChanges ?? fields.appliedChanges;
+
+      if (entryPoint === 'mise' && recipeData && numericId && !isNaN(numericId) && !params.originalRecipeData) {
         // Mise: prepared recipe (changes baked in) + canonical original, so changes show and
         // aren't double-applied. See resolveMiseRecipe.
         const canonical = await fetchCanonicalById(numericId);
         const result = resolveMiseRecipe({
-          preparedRecipeData: params.recipeData as string,
+          preparedRecipeData: recipeData,
           canonicalRecipe: canonical ?? null,
-          appliedChanges: params.appliedChanges as string | undefined,
+          appliedChanges: appliedChangesJson,
         });
         applyLoadPatch(result.patch);
         if (result.error) {
           handleError(result.error.title, result.error.error as any);
         }
-      } else if (params.recipeData) {
-        // Legacy path: recipe passed as JSON in route params
+      } else if (recipeData) {
+        // Recipe passed as JSON (new recipes without an id, older callers)
         const result = resolveFromRecipeDataParam({
-          recipeData: params.recipeData as string,
+          recipeData,
           originalRecipeData: params.originalRecipeData as string | undefined,
-          appliedChanges: params.appliedChanges as string | undefined,
+          appliedChanges: appliedChangesJson,
           entryPoint,
         });
         applyLoadPatch(result.patch);
@@ -658,7 +638,7 @@ export default function RecipeSummaryScreen() {
       handleError('Error Loading Summary', error);
       setIsLoading(false);
     });
-  }, [params.recipeData, params.appliedChanges, numericId, entryPoint, slug]); // Only depend on slug, not fetchSharedRecipe to prevent loops
+  }, [params.recipeData, params.appliedChanges, numericId, entryPoint, slug, miseRecipeId, folderId]); // Only depend on slug, not fetchSharedRecipe to prevent loops
 
   // Initialize title state when recipe is loaded
   useEffect(() => {
@@ -1045,11 +1025,11 @@ export default function RecipeSummaryScreen() {
   }, []);
 
   // Use titleOverride if available (for mise recipes), otherwise use the recipe title
-  const rawTitle = params.titleOverride || recipe?.title;
+  const rawTitle = titleOverrideParam || recipe?.title;
   const cleanTitle = rawTitle?.replace(/\s*(?:[–-]\s*)?by\s+.*$/i, '').replace(/\s+recipe\s*$/i, '').trim();
   
   console.log('[DEBUG] Title selection:', {
-    titleOverride: params.titleOverride,
+    titleOverride: titleOverrideParam,
     recipeTitle: recipe?.title,
     rawTitle,
     cleanTitle,
@@ -1345,7 +1325,7 @@ export default function RecipeSummaryScreen() {
           preparedRecipeData,
           appliedChanges,
           finalYield: preparedRecipeData.recipeYield,
-          titleOverride: newTitle || params.titleOverride || null,
+          titleOverride: newTitle || titleOverrideParam || null,
         }),
       });
 

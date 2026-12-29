@@ -28,6 +28,7 @@ import ScreenHeader from '@/components/ScreenHeader';
 import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
+import { recipeRouteParams } from '@/hooks/useRecipe';
 import { api, isApiError } from '@/lib/api';
 import {
   decideParseRetry,
@@ -237,7 +238,7 @@ const LoadingExperienceScreen: React.FC<LoadingExperienceScreenProps> = ({
       router.replace({
         pathname: '/recipe/summary',
         params: {
-          recipeData: JSON.stringify(finalRecipeData),
+          ...recipeRouteParams(session?.user?.id ?? null, finalRecipeData),
           entryPoint: 'new',
           from: '/',
           inputType: inputType, // Pass the input type to determine if we should show "Visit Source"

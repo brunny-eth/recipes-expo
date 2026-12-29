@@ -8,6 +8,7 @@
  *   ['folderRecipes', userId, folderId] recipes in a folder
  *   ['savedRecipes', userId]            every saved recipe (Library search)
  *   ['mise', userId]                    Prep list
+ *   ['recipe', userId, id]              one recipe row (hooks/useRecipe.ts)
  *
  * Screens show cached data immediately and refresh in the background. After a write
  * elsewhere, call invalidateSaved() / invalidateMise() so the lists catch up.
@@ -52,6 +53,21 @@ export function fetchMiseRecipesFresh(userId: string): Promise<MiseRecipe[]> {
   });
 }
 
+export async function fetchFolderRecipes(userId: string, folderId: number, signal?: AbortSignal): Promise<SavedRecipe[]> {
+  return (
+    (await api<{ recipes?: SavedRecipe[] }>(`/api/saved/folders/${folderId}/recipes?${uid(userId)}`, { signal }))?.recipes ?? []
+  );
+}
+
+/** Latest recipes in a folder; also refreshes the cache the folder screen reads from. */
+export function fetchFolderRecipesFresh(userId: string, folderId: number): Promise<SavedRecipe[]> {
+  return queryClient.fetchQuery({
+    queryKey: folderRecipesKey(userId, folderId),
+    queryFn: ({ signal }) => fetchFolderRecipes(userId, folderId, signal),
+    staleTime: 0,
+  });
+}
+
 // ---------- queries ----------
 
 export function useFolders(opts: { enabled?: boolean } = {}) {
@@ -78,9 +94,7 @@ export function useFolderRecipes(folderId: number | null) {
   const userId = useUserId();
   return useQuery({
     queryKey: folderRecipesKey(userId, folderId),
-    queryFn: async ({ signal }) =>
-      (await api<{ recipes?: SavedRecipe[] }>(`/api/saved/folders/${folderId}/recipes?${uid(userId!)}`, { signal }))
-        ?.recipes ?? [],
+    queryFn: ({ signal }) => fetchFolderRecipes(userId!, folderId!, signal),
     enabled: !!userId && folderId != null,
   });
 }
@@ -130,10 +144,10 @@ export function useRefetchOnFocus(...queries: Pick<UseQueryResult, 'refetch' | '
 
 const userScoped = (prefix: string, userId?: string | null): QueryKey => (userId ? [prefix, userId] : [prefix]);
 
-/** Folders, folder contents and Library search changed (save, unsave, move, rename, fork...). */
+/** Folders, folder contents, Library search and recipe rows changed (save, unsave, move, rename, fork...). */
 export function invalidateSaved(userId?: string | null): Promise<void> {
   return Promise.all(
-    ['folders', 'folder', 'folderRecipes', 'savedRecipes'].map((p) =>
+    ['folders', 'folder', 'folderRecipes', 'savedRecipes', 'recipe'].map((p) =>
       queryClient.invalidateQueries({ queryKey: userScoped(p, userId) }),
     ),
   ).then(() => undefined);

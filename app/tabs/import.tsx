@@ -40,6 +40,7 @@ import {
   captionStrongText,
 } from '@/constants/typography';
 import { useAuth } from '@/context/AuthContext';
+import { recipeRouteParams } from '@/hooks/useRecipe';
 import ScreenHeader from '@/components/ScreenHeader';
 import RecipeMatchSelectionModal from '@/components/RecipeMatchSelectionModal';
 import RecipePDFImageUploader, { UploadResult } from '@/components/RecipePDFImageUploader';
@@ -303,7 +304,7 @@ export default function ImportScreen() {
         router.push({
           pathname: '/recipe/summary',
           params: {
-            recipeData: JSON.stringify(selectedMatch.recipe),
+            ...recipeRouteParams(session?.user?.id ?? null, selectedMatch.recipe),
             entryPoint: 'new',
             from: '/tabs',
             inputType: 'raw_text', // Recipe matches are from text input
@@ -609,7 +610,7 @@ export default function ImportScreen() {
         });
         try { logger.info('Navigation to recipe summary', { scope: 'parseRecipe', recipe_id: result.recipe?.id, entry_point: 'new', submission_id: localSubmissionId, user_id: session?.user?.id }); } catch {}
         InteractionManager.runAfterInteractions(() => {
-          router.push({ pathname: '/recipe/summary', params: { recipeId: result.recipe?.id?.toString(), entryPoint: 'new', from: '/tabs', inputType: result.inputType || detectInputType(localRecipeInput) } });
+          router.push({ pathname: '/recipe/summary', params: { ...recipeRouteParams(session?.user?.id ?? null, result.recipe), entryPoint: 'new', from: '/tabs', inputType: result.inputType || detectInputType(localRecipeInput) } });
         });
       } else if (result.action === 'navigate_to_loading' && result.normalizedUrl) {
         console.log('[ImportScreen] Navigating to loading screen with URL:', {
@@ -710,7 +711,7 @@ export default function ImportScreen() {
       router.push({
         pathname: '/recipe/summary',
         params: {
-          recipeData: JSON.stringify(result.recipe),
+          ...recipeRouteParams(session?.user?.id ?? null, result.recipe),
           entryPoint: 'upload',
           from: '/tabs',
           inputType: 'image', // This is from image upload

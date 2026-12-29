@@ -317,15 +317,11 @@ export default function MiseScreen() {
       router.push({
         pathname: '/recipe/summary',
         params: {
-          recipeId: item.prepared_recipe_data.id?.toString(),
-          // The prepared version holds this item's title, steps and changes; summary pairs it
-          // with the canonical recipe (fetched by recipeId) to show the modified recipe.
-          recipeData: JSON.stringify(item.prepared_recipe_data),
+          // Summary looks the Prep entry up by id (prepared version + its changes) and pairs
+          // it with the canonical recipe to show the modified recipe.
+          recipeId: String(item.prepared_recipe_data?.id ?? item.original_recipe_id),
           entryPoint: 'mise',
           miseRecipeId: item.id,
-          appliedChanges: item.applied_changes ? JSON.stringify(item.applied_changes) : undefined,
-          titleOverride: item.title_override,
-          originalRecipeData: item.original_recipe_data ? JSON.stringify(item.original_recipe_data) : undefined,
         },
       });
     };

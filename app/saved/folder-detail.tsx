@@ -35,6 +35,7 @@ import { parseServingsValue } from '@/utils/recipeUtils';
 import { moveRecipesToFolder, unsaveRecipes } from '@/lib/savedRecipes';
 import { useQueryClient } from '@tanstack/react-query';
 import ActionMenu from '@/components/ActionMenu';
+import { seedRecipe } from '@/hooks/useRecipe';
 import * as Haptics from 'expo-haptics';
 import { api, isApiError } from '@/lib/api';
 import { SavedFolderDetail, SavedRecipe, filterSavedRecipes } from '@/lib/saved';
@@ -353,38 +354,22 @@ export default function SavedFolderDetailScreen() {
       return;
     }
 
-    const { recipe_data, source_type } = item.processed_recipes_cache;
-    const isModified = source_type === 'user_modified';
-    const displayTitle = item.title_override || recipe_data.title;
-    
-    const recipeWithId = {
-      ...recipe_data,
-      id: item.processed_recipes_cache.id,
-      // Add database metadata for proper fork vs patch logic
-      parent_recipe_id: item.processed_recipes_cache.parent_recipe_id,
-      source_type: item.processed_recipes_cache.source_type,
-      ...(isModified && item.title_override && { title: item.title_override }),
-    };
-
+    const displayTitle = item.title_override || item.processed_recipes_cache.recipe_data.title;
     console.log(`[SavedFolderDetailScreen] Opening recipe: ${displayTitle}`);
 
+    // Opens instantly: the recipe is already here. Summary looks up the folder entry
+    // (title, changes) by id.
+    seedRecipe(session?.user?.id ?? null, item.processed_recipes_cache);
     router.push({
       pathname: '/recipe/summary',
       params: {
-        recipeId: item.processed_recipes_cache?.id?.toString(), 
+        recipeId: item.processed_recipes_cache?.id?.toString(),
         entryPoint: 'saved',
         from: '/saved',
-        folderId: folderId?.toString(), // Add folderId so it can be used for saving changes
-        isModified: isModified.toString(),
-        ...(item.title_override && {
-          titleOverride: item.title_override
-        }),
-        ...(isModified && item.applied_changes && {
-          appliedChanges: JSON.stringify(item.applied_changes)
-        }),
+        folderId: folderId?.toString(),
       },
     });
-  }, [router, isSelectionMode, folderId]);
+  }, [router, isSelectionMode, folderId, session?.user?.id]);
 
   // Bulk move functionality - now handled by toggleSelection
 
@@ -947,8 +932,8 @@ export default function SavedFolderDetailScreen() {
         title={menuTitle}
         onClose={() => setMenuRecipe(null)}
         actions={[
-          { label: 'Add to Prep', icon: 'silverware-fork-knife', onPress: handleMenuAddToPrep },
-          { label: 'Move to another folder', icon: 'folder-move-outline', onPress: handleMenuMove },
+          { label: 'Add to Prep & Cook', onPress: handleMenuAddToPrep },
+          { label: 'Move to another folder', onPress: handleMenuMove },
         ]}
       />
 
