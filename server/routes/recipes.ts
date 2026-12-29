@@ -623,6 +623,7 @@ router.post('/save-modified', async (req: Request<any, any, SaveModifiedRecipeRe
         parent_recipe_id: originalRecipeId,
         source_type: 'user_modified', // Add a source type to distinguish modified recipes
         is_user_modified: true, // Explicitly set the boolean flag for modified recipes
+        owner_user_id: userId, // Only this user edits this copy in place (see commit_recipe_edit)
       })
       .select('*') // Select all fields to return the full recipe
       .single(); // Expect a single row back

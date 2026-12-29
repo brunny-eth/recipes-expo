@@ -34,6 +34,9 @@ import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { parseServingsValue } from '@/utils/recipeUtils';
 import { moveRecipesToFolder, unsaveRecipes } from '@/lib/savedRecipes';
 import { useQueryClient } from '@tanstack/react-query';
+import { ActionSheetIOS } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { api, isApiError } from '@/lib/api';
 import { SavedFolderDetail, SavedRecipe, filterSavedRecipes } from '@/lib/saved';
 import {
   folderKey,
@@ -456,94 +459,60 @@ export default function SavedFolderDetailScreen() {
     }
   }, [selectedRecipes, removeFromList, userId]);
 
+  /** Add saved recipes to Prep. Recipes already there are skipped (one entry per recipe). */
+  const addToPrep = useCallback(async (recipes: SavedRecipe[]) => {
+    if (!session?.user) return { added: 0, duplicates: 0, failed: recipes.length };
+    const results = await Promise.all(
+      recipes.map(async (recipe) => {
+        const recipeData = recipe.processed_recipes_cache?.recipe_data;
+        if (!recipeData) return 'failed' as const;
+        try {
+          await api('/api/mise/save-recipe', {
+            method: 'POST',
+            body: {
+              userId: session.user.id,
+              originalRecipeId: recipe.base_recipe_id,
+              preparedRecipeData: recipeData,
+              titleOverride: recipe.title_override,
+              appliedChanges: recipe.applied_changes || {},
+            },
+          });
+          return 'added' as const;
+        } catch (err) {
+          if (isApiError(err) && err.status === 409) return 'duplicate' as const;
+          console.error(`Failed to add recipe ${recipe.base_recipe_id} to Prep:`, err);
+          return 'failed' as const;
+        }
+      }),
+    );
+    invalidateMise(session.user.id);
+    return {
+      added: results.filter((r) => r === 'added').length,
+      duplicates: results.filter((r) => r === 'duplicate').length,
+      failed: results.filter((r) => r === 'failed').length,
+    };
+  }, [session?.user]);
+
   // Start cooking with selected recipes
   const handleStartCookingSelectedRecipes = useCallback(async () => {
     if (!session?.user || selectedRecipes.size === 0) return;
-
-    console.log('[COOKING_DEBUG] Starting to cook with selected recipes:', {
-      selectedCount: selectedRecipes.size,
-      selectedIds: Array.from(selectedRecipes)
-    });
-
     setIsMovingRecipes(true);
     try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-
-      // Get the selected recipes data
-      const selectedRecipeData = savedRecipes.filter(recipe =>
-        selectedRecipes.has(recipe.base_recipe_id)
-      );
-
-      // Add each recipe to mise
-      const addPromises = selectedRecipeData.map(async (recipe) => {
-        const recipeData = recipe.processed_recipes_cache?.recipe_data;
-        if (!recipeData) {
-          console.error(`Missing recipe data for recipe ${recipe.base_recipe_id}`);
-          return null;
-        }
-
-        console.log(`Adding recipe ${recipe.base_recipe_id} to mise:`, {
-          hasRecipeData: !!recipeData,
-          title: recipeData.title,
-          hasAppliedChanges: !!recipe.applied_changes,
-          titleOverride: recipe.title_override
-        });
-
-        const response = await fetch(`${backendUrl}/api/mise/save-recipe`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            userId: session.user.id,
-            originalRecipeId: recipe.base_recipe_id,
-            preparedRecipeData: recipeData,
-            titleOverride: recipe.title_override,
-            appliedChanges: recipe.applied_changes || {},
-          }),
-        });
-
-        if (response.status === 409) return { duplicate: true }; // already in Prep
-        if (!response.ok) {
-          const errorText = await response.text();
-          console.error(`Failed to add recipe ${recipe.base_recipe_id} to mise:`, {
-            status: response.status,
-            statusText: response.statusText,
-            error: errorText
-          });
-          return null;
-        }
-
-        return response.json();
-      });
-
-      const results = await Promise.all(addPromises);
-      const duplicates = results.filter((r: any) => r?.duplicate).length;
-      invalidateMise(session.user.id);
-      const successfulAdds = results.filter((r: any) => r !== null);
-
-      console.log('[COOKING_DEBUG] Cooking setup complete:', {
-        totalAttempted: selectedRecipeData.length,
-        successfulAdds: successfulAdds.length,
-        failedAdds: results.length - successfulAdds.length
-      });
-
+      const chosen = savedRecipes.filter((r) => selectedRecipes.has(r.base_recipe_id));
+      const { added, duplicates } = await addToPrep(chosen);
       if (duplicates > 0) {
         showSuccess(
           'Already in Prep',
-          duplicates === 1 && selectedRecipeData.length === 1
+          duplicates === 1 && chosen.length === 1
             ? 'This recipe was already added here.'
             : `${duplicates} of these recipes were already added here.`,
           2500,
           'info',
         );
       }
-      if (successfulAdds.length > 0) {
-        // Navigate to mise screen
-        console.log('[COOKING_DEBUG] Navigating to mise screen');
+      if (added > 0) {
         router.push('/tabs/mise');
-      } else {
+      } else if (duplicates === 0) {
         setError('Failed to add recipes to mise. Please try again.');
       }
     } catch (err) {
@@ -553,7 +522,28 @@ export default function SavedFolderDetailScreen() {
       setIsMovingRecipes(false);
       setShowFolderPicker(false);
     }
-  }, [session, selectedRecipes, savedRecipes, router]);
+  }, [session, selectedRecipes, savedRecipes, router, addToPrep, showSuccess]);
+
+  // Long-press a recipe: quick actions without opening it
+  const handleRecipeLongPress = useCallback((item: SavedRecipe) => {
+    if (isSelectionMode) return;
+    const title = item.title_override || item.processed_recipes_cache?.recipe_data?.title || 'Recipe';
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    ActionSheetIOS.showActionSheetWithOptions(
+      { title, options: ['Add to Prep', 'Move to Another Folder', 'Cancel'], cancelButtonIndex: 2 },
+      async (index) => {
+        if (index === 0) {
+          const { added, duplicates } = await addToPrep([item]);
+          if (added) showSuccess('Added to Prep', `${title} is ready to cook.`, 1800);
+          else if (duplicates) showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
+          else setError('Could not add it to Prep. Please try again.');
+        } else if (index === 1) {
+          setSelectedRecipes(new Set([item.base_recipe_id]));
+          setShowFolderPicker(true);
+        }
+      },
+    );
+  }, [isSelectionMode, addToPrep, showSuccess]);
 
   // Render recipe item
   const renderRecipeItem = useCallback(({ item, index }: { item: SavedRecipe; index: number }) => {
@@ -577,6 +567,8 @@ export default function SavedFolderDetailScreen() {
           index === 0 && { borderTopWidth: 1, borderTopColor: '#000000' } // Add top border to first recipe
         ]}
         onPress={() => handleRecipePress(item)}
+        onLongPress={() => handleRecipeLongPress(item)}
+        delayLongPress={400}
         activeOpacity={0.7}
       >
         <View style={styles.cardContent}>
@@ -603,7 +595,7 @@ export default function SavedFolderDetailScreen() {
 
       </TouchableOpacity>
     );
-  }, [handleRecipePress, isSelectionMode, selectedRecipes]);
+  }, [handleRecipePress, handleRecipeLongPress, isSelectionMode, selectedRecipes]);
 
   // Render content
   const renderContent = () => {
@@ -948,7 +940,10 @@ export default function SavedFolderDetailScreen() {
       {/* Folder Picker Modal for moving recipes */}
       <FolderPickerModal
         visible={showFolderPicker}
-        onClose={() => setShowFolderPicker(false)}
+        onClose={() => {
+          setShowFolderPicker(false);
+          if (!isSelectionMode) setSelectedRecipes(new Set()); // long-press move cancelled
+        }}
         onSelectFolder={handleFolderPickerSelect}
         isLoading={isMovingRecipes}
         showStartCookingOption={false}

@@ -90,6 +90,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import CollapsibleSection from '@/components/CollapsibleSection';
 import IngredientList from '@/components/recipe/IngredientList';
 import ServingScaler from '@/components/recipe/ServingScaler';
+import { commitRecipeEdit } from '@/lib/recipeCommit';
 import { invalidateMise, invalidateSaved } from '@/hooks/useSaved';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import WorkingOverlay from '@/components/WorkingOverlay';
@@ -728,145 +729,6 @@ export default function RecipeSummaryScreen() {
     }
   }, []);
 
-  // API helper functions for title editing
-  const patchRecipeTitle = useCallback(async (recipeId: number, newTitle: string) => {
-    console.log('[Summary] 📡 PATCH request details:', {
-      recipeId,
-      newTitle,
-      endpoint: `/api/recipes/${recipeId}`,
-      hasAuthToken: !!session?.access_token,
-    });
-
-    const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-    if (!backendUrl) {
-      throw new Error('Backend API URL is not configured.');
-    }
-
-    const requestBody = { patch: { title: newTitle } };
-    console.log('[Summary] 📤 Request body:', requestBody);
-
-    const response = await fetch(`${backendUrl}/api/recipes/${recipeId}`, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${session?.access_token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-    });
-
-    console.log('[Summary] 📥 PATCH response status:', response.status);
-
-    if (!response.ok) {
-      let errorData;
-      try {
-        errorData = await response.json();
-      } catch (parseError) {
-        console.error('[Summary] Failed to parse error response:', parseError);
-        throw new Error(`Failed to update title (Status: ${response.status})`);
-      }
-      console.error('[Summary] ❌ PATCH error response:', errorData);
-      throw new Error(errorData.error || `Failed to update title (Status: ${response.status})`);
-    }
-
-    const responseData = await response.json();
-    invalidateSaved(session?.user?.id);
-    console.log('[Summary] ✅ PATCH success response:', {
-      hasData: !!responseData,
-      responseKeys: Object.keys(responseData || {}),
-      updatedTitle: responseData?.recipe?.title || responseData?.title,
-    });
-    return responseData;
-  }, [session?.access_token]);
-
-  const getSavedRecipes = useCallback(async (userId: string, baseRecipeId: number) => {
-    const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-    if (!backendUrl) {
-      throw new Error('Backend API URL is not configured.');
-    }
-
-    const response = await fetch(`${backendUrl}/api/saved/recipes?userId=${userId}&baseRecipeId=${baseRecipeId}`, {
-      headers: {
-        'Authorization': `Bearer ${session?.access_token}`,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to get saved recipes (Status: ${response.status})`);
-    }
-
-    return await response.json();
-  }, [session?.access_token]);
-
-  const saveModifiedRecipe = useCallback(async (data: {
-    originalRecipeId: number;
-    modifiedRecipeData: any;
-    userId: string;
-    appliedChanges?: any;
-    folderId?: number;
-    saved_id?: string;
-  }) => {
-    const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-    if (!backendUrl) {
-      throw new Error('Backend API URL is not configured.');
-    }
-
-    const response = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${session?.access_token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(data),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(errorData.error || `Failed to save modified recipe (Status: ${response.status})`);
-    }
-
-    const saved = await response.json();
-    invalidateSaved(session?.user?.id);
-    return saved;
-  }, [session?.access_token, session?.user?.id]);
-
-
-
-  // Helper function to get current applied changes
-  const getCurrentAppliedChanges = useCallback(() => {
-    return {
-      ingredientChanges: [...persistedChanges, ...currentUnsavedChanges],
-      scalingFactor: selectedScaleFactor,
-    };
-  }, [persistedChanges, currentUnsavedChanges, selectedScaleFactor]);
-
-  // Helper functions for recipe updates
-  const applyRecipeUpdate = useCallback((patchResponse: any) => {
-    // PATCH response has same structure as save-modified: { recipe: { id, is_user_modified, parent_recipe_id, recipe_data } }
-    const patchMetadata = patchResponse.recipe || patchResponse;
-    const patchRecipeData = patchMetadata.recipe_data || patchMetadata;
-    
-    const mergedRecipe = {
-      ...patchRecipeData,
-      id: patchMetadata.id,
-      is_user_modified: patchMetadata.is_user_modified,
-      parent_recipe_id: patchMetadata.parent_recipe_id,
-      source_type: 'user_modified',
-    };
-    
-    console.log('[Summary] 🔄 Applying recipe update:', {
-      recipeId: mergedRecipe.id,
-      title: mergedRecipe.title,
-      hasImage: !!mergedRecipe.image,
-      isUserModified: mergedRecipe.is_user_modified,
-    });
-    
-    setRecipe(mergedRecipe);
-    // Update cooking context if available
-    if (cookingContext.updateRecipe && mergedRecipe.id) {
-      cookingContext.updateRecipe(mergedRecipe.id.toString(), mergedRecipe);
-    }
-  }, [cookingContext]);
-
   const replaceSummaryRecipeWith = useCallback((forkResponse: any) => {
     // The server returns { recipe: { id, is_user_modified, parent_recipe_id, recipe_data } }
     // We need to merge the metadata with the recipe_data
@@ -895,6 +757,14 @@ export default function RecipeSummaryScreen() {
     }
   }, [cookingContext]);
 
+  // Rename: from Prep it renames that Prep entry's recipe; elsewhere the recipe on screen.
+  const commitTitle = useCallback((newTitle: string, targetFolderId: number | null) => {
+    const source = entryPoint === 'mise' && miseRecipeId
+      ? { kind: 'mise' as const, id: miseRecipeId }
+      : { kind: 'recipe' as const, id: recipe!.id! };
+    return commitRecipeEdit({ source, title: newTitle, folderId: targetFolderId }, session?.user?.id);
+  }, [entryPoint, miseRecipeId, recipe, session?.user?.id]);
+
   // Folder picker handler for title editing (defined after API helpers)
   const handleFolderSelected = useCallback(async (selectedFolderId: number) => {
     if (!pendingTitleSave) {
@@ -911,15 +781,9 @@ export default function RecipeSummaryScreen() {
         selectedFolderId,
       });
 
-      const forkResponse = await saveModifiedRecipe({
-        originalRecipeId: recipeId,
-        modifiedRecipeData: { ...recipe, title: cleanTitle },
-        userId,
-        appliedChanges: getCurrentAppliedChanges(),
-        folderId: selectedFolderId,
-      });
-
-      replaceSummaryRecipeWith(forkResponse);
+      const result = await commitTitle(cleanTitle, selectedFolderId);
+      if (result.needsFolder) throw new Error('Choose a folder to save this recipe.');
+      replaceSummaryRecipeWith(result.recipe);
       originalTitleRef.current = cleanTitle;
       showSuccess('Title saved', 'Recipe saved to folder with new title!');
       console.log('[Summary] ✅ Fork created and saved to folder:', { selectedFolderId });
@@ -933,7 +797,7 @@ export default function RecipeSummaryScreen() {
       setIsSavingTitle(false);
       setIsEditingTitle(false);
     }
-  }, [pendingTitleSave, recipe, saveModifiedRecipe, getCurrentAppliedChanges, replaceSummaryRecipeWith, showSuccess, handleError]);
+  }, [pendingTitleSave, commitTitle, replaceSummaryRecipeWith, showSuccess, handleError]);
 
   // Main title save handler
   const handleSaveTitle = useCallback(async () => {
@@ -995,98 +859,17 @@ export default function RecipeSummaryScreen() {
     setIsSavingTitle(true);
 
     try {
-      if (!shouldTreatAsOriginal) {
-        // PATCH in place for saved user forks (entryPoint 'saved' only)
-        console.log('[Summary] 🔀 PATCH title on saved fork:', { 
-          recipeId, 
-          cleanTitle,
-          currentTitle: recipe.title,
-          isUserModified: (recipe as any).is_user_modified,
-          sourceType: recipe.source_type,
-          parentRecipeId: recipe.parent_recipe_id,
-        });
-        const patchResponse = await patchRecipeTitle(recipeId, cleanTitle);
-        const updatedRecipe = patchResponse.recipe || patchResponse;
-        
-        console.log('[Summary] 📥 PATCH response:', {
-          hasRecipe: !!updatedRecipe,
-          updatedTitle: updatedRecipe?.title,
-          updatedId: updatedRecipe?.id,
-        });
-        
-        applyRecipeUpdate(updatedRecipe);
-        originalTitleRef.current = cleanTitle;
-        showSuccess('Title saved', 'Recipe title updated successfully');
-        console.log('[Summary] ✅ Fork title updated successfully');
-        return;
+      // The server updates the user's own copy, or makes one and repoints the folder /
+      // Prep entry (with the new title). A brand-new copy needs a folder first.
+      const result = await commitTitle(cleanTitle, folderId ? Number(folderId) : null);
+      if (result.needsFolder) {
+        setPendingTitleSave({ cleanTitle, recipeId, userId: userId! });
+        setIsFolderPickerVisible(true);
+        return; // isSavingTitle is reset by the folder picker
       }
-
-      // Original recipe OR entryPoint 'new'/'library' - check if it's already saved
-      console.log('[Summary] Title edited on original; checking saved state');
-      if (!userId) {
-        throw new Error('User ID is required for title save');
-      }
-      const savedResponse = await getSavedRecipes(userId, recipeId);
-      const savedRecipes = Array.isArray(savedResponse.recipes) ? savedResponse.recipes : [];
-      const hasSaved = savedRecipes.length > 0;
-
-      if (!hasSaved) {
-        // Original not saved → fork and maybe prompt for folder
-        console.log('[Summary] Original not saved; forking with new title');
-        
-        if (!userId) {
-          throw new Error('User ID is required for fork creation');
-        }
-        
-        const forkData = {
-          originalRecipeId: recipeId,
-          modifiedRecipeData: { ...recipe, title: cleanTitle },
-          userId,
-          appliedChanges: getCurrentAppliedChanges(),
-          // Include folderId if we know the folder context from params
-          ...(folderId && { folderId: Number(folderId) }),
-        };
-
-        // If no folder context, show folder picker
-        if (!folderId) {
-          console.log('[Summary] 📁 No folder context - showing folder picker');
-          setPendingTitleSave({ cleanTitle, recipeId, userId });
-          setIsFolderPickerVisible(true);
-          return; // Don't reset isSavingTitle yet - will be handled by folder picker
-        }
-
-        // Has folder context - save directly
-        const forkResponse = await saveModifiedRecipe(forkData);
-        replaceSummaryRecipeWith(forkResponse);
-        originalTitleRef.current = cleanTitle;
-        showSuccess('Title saved', 'Recipe forked with new title');
-        console.log('[Summary] ✅ Original forked with new title and saved to folder');
-        return;
-      }
-
-      // Already saved → fork with saved_id to automatically retarget the saved row
-      console.log('[Summary] Original saved; forking with saved_id to retarget saved row');
-      const savedRow = savedRecipes[0];
-      
-      if (!userId) {
-        throw new Error('User ID is required for fork creation');
-      }
-      
-      const forkResponse = await saveModifiedRecipe({
-        originalRecipeId: recipeId,
-        modifiedRecipeData: { ...recipe, title: cleanTitle },
-        userId,
-        appliedChanges: getCurrentAppliedChanges(),
-        saved_id: savedRow.id, // This tells the backend to update the existing saved row
-      });
-
-      replaceSummaryRecipeWith(forkResponse);
+      replaceSummaryRecipeWith(result.recipe);
       originalTitleRef.current = cleanTitle;
-      showSuccess('Title saved', 'Recipe updated with new title');
-      console.log('[Summary] ✅ Original forked and saved row retargeted:', { 
-        savedRowId: savedRow.id 
-      });
-
+      showSuccess('Title saved', 'Recipe title updated.');
     } catch (error: any) {
       console.error('[Summary] ❌ Title save failed:', {
         error: error.message || error,
@@ -1105,11 +888,7 @@ export default function RecipeSummaryScreen() {
     recipe, 
     session?.user?.id, 
     folderId, 
-    patchRecipeTitle, 
-    getSavedRecipes, 
-    saveModifiedRecipe, 
-    getCurrentAppliedChanges, 
-    applyRecipeUpdate, 
+    commitTitle, 
     replaceSummaryRecipeWith, 
     showSuccess, 
     handleError
@@ -1393,47 +1172,20 @@ export default function RecipeSummaryScreen() {
           selectedScaleFactor,
         );
 
-        // New/explore entry point: saving a modified recipe always creates a fork.
-        const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-        const saveResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalRecipeId: recipe?.id,
-            userId: session.user.id,
-            modifiedRecipeData,
+        const result = await commitRecipeEdit(
+          {
+            source: { kind: 'recipe', id: recipe.id },
+            recipeData: modifiedRecipeData,
             appliedChanges: appliedChangesData,
-            folderId: folderId, // Use the folder ID passed from the folder picker
-          }),
-        });
-
-        const saveResult = await saveResponse.json();
-        if (!saveResponse.ok) throw new Error(saveResult.error || 'Failed to save modified recipe');
-        invalidateSaved(session?.user?.id);
+            folderId,
+          },
+          session.user.id,
+        );
+        if (result.needsFolder) throw new Error('Choose a folder to save this recipe.');
 
         await track('recipe_saved', {
           recipe_id: recipe.id.toString()
         });
-
-        // Navigate to the fork so subsequent edits PATCH it instead of forking again.
-        if (saveResult.newRecipeId) {
-          router.replace({
-            pathname: '/recipe/summary',
-            params: {
-              recipeData: JSON.stringify({
-                ...modifiedRecipeData,
-                id: saveResult.newRecipeId,
-                parent_recipe_id: recipe.id, // Mark as fork
-                source_type: 'user_modified',
-              }),
-              entryPoint: 'saved',
-              from: '/saved',
-              folderId: folderId, // Use the folder ID from folder picker
-              isModified: 'true',
-            },
-          });
-          return; // Exit early since we're navigating
-        }
 
         // Navigate to the specific folder that the recipe was saved to
         // For forked recipes, this creates a new saved recipe. For patched recipes, the existing saved recipe is updated.
@@ -1710,6 +1462,7 @@ export default function RecipeSummaryScreen() {
     });
 
     setIsSavingChanges(true);
+    let savedGroups: any[] | undefined;
 
     try {
       // Only ingredient swaps go to the LLM; scale-only saves instantly with steps unchanged.
@@ -1727,177 +1480,38 @@ export default function RecipeSummaryScreen() {
         selectedScaleFactor,
       );
 
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL!;
-      
-      if (entryPoint === 'saved') {
-        // SAVED ENTRYPOINT: Use base_recipe_id from joined data to determine fork vs patch
-        console.log('[DEBUG] 🔍 Saved entrypoint - determining fork vs patch based on base_recipe_id');
-        
-        // The recipe.id we have is the base_recipe_id from the joined data
-        // Check if it's a fork by looking at is_user_modified or source_type
-        const isUserModifiedRecipe = recipe.source_type === 'user_modified' || 
-                                     recipe.parent_recipe_id ||
-                                     (params.isModified === 'true');
-        
-        console.log('[DEBUG] 🔍 Saved recipe analysis:', {
-          baseRecipeId: recipe.id,
-          source_type: recipe.source_type,
-          parent_recipe_id: recipe.parent_recipe_id,
-          paramsIsModified: params.isModified,
-          isUserModifiedRecipe,
-          willUsePatch: isUserModifiedRecipe,
-          willUseFork: !isUserModifiedRecipe,
-        });
-        
-        if (isUserModifiedRecipe) {
-          // PATCH the existing fork
-          console.log('[DEBUG] 🔧 Patching existing fork (base_recipe_id):', recipe.id);
-          
-          // Convert finalInstructions (string[]) to InstructionStep[] format for PATCH
-          const { normalizeInstructionsToSteps } = require('@/utils/recipeUtils');
-          const normalizedInstructions = normalizeInstructionsToSteps(finalInstructions);
-          
-          const patchResponse = await fetch(`${backendUrl}/api/recipes/${recipe.id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              patch: {
-                title: newTitle || recipe.title,
-                recipeYield: getScaledYieldText(originalRecipe?.recipeYield || recipe?.recipeYield, selectedScaleFactor),
-                instructions: normalizedInstructions,
-                ingredientGroups: scaledIngredientGroups,
-              },
-            }),
-          });
-
-          if (!patchResponse.ok) {
-            const patchResult = await patchResponse.json();
-            throw new Error(patchResult.error || 'Failed to update recipe');
-          }
-
-          const patchData = await patchResponse.json();
-          invalidateSaved(session?.user?.id);
-          console.log('[DEBUG] ✅ Successfully patched existing fork');
-          
-          // ✅ FIX: Refresh local recipe state with server response
-          const updatedRecipeFromServer = patchData.recipe.recipe_data;
-          setRecipe(updatedRecipeFromServer);
-          
-          // ✅ FIX: Update cookingContext with the patched recipe
-          if (cookingContext.updateRecipe && recipe.id) {
-            cookingContext.updateRecipe(recipe.id.toString(), updatedRecipeFromServer);
-          }
-          
-        } else {
-          // CREATE A FORK and update the saved recipe pointer
-          console.log('[DEBUG] 🔧 Creating fork from original (base_recipe_id):', recipe.id);
-          
-          // Find the existing saved recipe to get the saved_id
-          const savedRecipeResponse = await fetch(`${backendUrl}/api/saved/recipes?userId=${session.user.id}&baseRecipeId=${recipe.id}`);
-          if (!savedRecipeResponse.ok) {
-            throw new Error('Failed to find saved recipe');
-          }
-          
-          const savedRecipes = await savedRecipeResponse.json();
-          const savedRecipe = savedRecipes.recipes?.find((r: any) => r.base_recipe_id === recipe.id);
-          
-          if (!savedRecipe) {
-            throw new Error('Saved recipe not found - this should not happen for saved entrypoint');
-          }
-          
-          console.log('[DEBUG] 🔧 Found saved recipe to update:', savedRecipe.id);
-          
-          // Create fork and update saved recipe pointer
-          const forkResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              originalRecipeId: recipe.id,
-              userId: session.user.id,
-              modifiedRecipeData,
-              appliedChanges: appliedChangesData,
-              folderId: folderId, // Use the folder ID passed from the folder picker
-              saved_id: savedRecipe.id, // Update existing saved recipe to point to new fork
-            }),
-          });
-
-          if (!forkResponse.ok) {
-            const forkResult = await forkResponse.json();
-            throw new Error(forkResult.error || 'Failed to create fork');
-          }
-
-          const forkData = await forkResponse.json();
-          invalidateSaved(session?.user?.id);
-          console.log('[DEBUG] ✅ Successfully created fork and updated saved recipe pointer:', forkData.newRecipeId);
-          
-          // ✅ FIX: Refresh local recipe state with server response
-          const newRecipeFromServer = forkData.recipe.recipe_data;
-          setRecipe(newRecipeFromServer);
-          
-          // ✅ FIX: Update cookingContext with the new fork
-          if (cookingContext.updateRecipe && recipe.id) {
-            cookingContext.updateRecipe(recipe.id.toString(), newRecipeFromServer);
-          }
-          
-          // ✅ FIX: Navigate to the new fork using router.replace with fork ID
-          router.replace({
-            pathname: '/recipe/summary',
-            params: {
-              recipeId: forkData.recipe.id.toString(), // Use the fork ID from server response
-              entryPoint: 'saved',
-              folderId: folderId,
-              isModified: 'true',
-            },
-          });
-        }
-        
-      } else {
-        // NEW/EXPLORE ENTRYPOINT: Always fork when saving modifications
-        console.log('[DEBUG] 🔧 New/Explore entrypoint - creating fork for modified recipe:', recipe.id);
-        
-        const forkResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            originalRecipeId: recipe.id,
-            userId: session.user.id,
-            modifiedRecipeData,
-            appliedChanges: appliedChangesData,
-            folderId: folderId, // Use the folder ID passed from the folder picker
-            // No saved_id for new/explore - this creates a new saved recipe
-          }),
-        });
-
-        if (!forkResponse.ok) {
-          const forkResult = await forkResponse.json();
-          throw new Error(forkResult.error || 'Failed to create fork');
-        }
-
-        const forkData = await forkResponse.json();
-        invalidateSaved(session?.user?.id);
-        console.log('[DEBUG] ✅ Successfully created fork for new/explore:', forkData.newRecipeId);
-        
-        // ✅ FIX: Refresh local recipe state with server response
-        const newRecipeFromServer = forkData.recipe.recipe_data;
-        setRecipe(newRecipeFromServer);
-        
-        // ✅ FIX: Update cookingContext with the new fork
-        if (cookingContext.updateRecipe && recipe.id) {
-          cookingContext.updateRecipe(recipe.id.toString(), newRecipeFromServer);
-        }
-        
-        // ✅ FIX: Navigate to the new fork using router.replace with fork ID
+      // One server call: updates the user's own copy in place, or makes their copy and
+      // repoints the folder entry to it.
+      const result = await commitRecipeEdit(
+        {
+          source: { kind: 'recipe', id: recipe.id! },
+          recipeData: modifiedRecipeData,
+          appliedChanges: appliedChangesData,
+          folderId: folderId ? Number(folderId) : null,
+        },
+        session.user.id,
+      );
+      if (result.needsFolder) {
+        throw new Error("This recipe isn't in a folder yet. Save it to a folder first.");
+      }
+      setRecipe(result.recipe);
+      if (cookingContext.updateRecipe && recipe.id) {
+        cookingContext.updateRecipe(recipe.id.toString(), result.recipe);
+      }
+      if (result.recipeId !== recipe.id) {
+        // A new copy was made: show it, so further edits update it in place.
         router.replace({
           pathname: '/recipe/summary',
           params: {
-            recipeId: forkData.recipe.id.toString(), // Use the fork ID from server response
-            entryPoint: 'saved', // Now it's saved
+            recipeId: result.recipeId.toString(),
+            entryPoint: 'saved',
             folderId: folderId,
             isModified: 'true',
           },
         });
       }
-      
+      savedGroups = result.recipe.ingredientGroups ?? undefined;
+
       // Track recipe updated event
       if (recipe.id) {
         await track('recipe_updated', { 
@@ -1911,7 +1525,7 @@ export default function RecipeSummaryScreen() {
       
       // Reset all baselines to 1× after successful save
       // Treat the newly saved data as the new 1× baseline to prevent double-scaling
-      setUnscaledIngredientGroups(recipe?.ingredientGroups ? [...recipe.ingredientGroups] : []);
+      setUnscaledIngredientGroups(savedGroups ? [...savedGroups] : []);
       // Unsaved changes become persisted; scale and changes become the new 1× baseline
       dispatchDraft({ type: 'commitSaved' });
 

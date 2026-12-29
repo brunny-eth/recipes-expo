@@ -44,9 +44,12 @@ import { invalidateGrocery, useGroceryList, usePantryInit } from '@/hooks/useGro
 import { countRows } from '@/lib/grocery';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import { useQueryClient } from '@tanstack/react-query';
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import * as Haptics from 'expo-haptics';
 import { api } from '@/lib/api';
+import { commitRecipeEdit } from '@/lib/recipeCommit';
 import { MiseRecipe, cookSessionOutOfDate } from '@/lib/mise';
-import { invalidateMise, invalidateSaved, miseKey, useMiseRecipes, useRefetchOnFocus } from '@/hooks/useSaved';
+import { invalidateMise, miseKey, useMiseRecipes, useRefetchOnFocus } from '@/hooks/useSaved';
 
 
 
@@ -279,50 +282,14 @@ export default function MiseScreen() {
     }
 
     try {
-      const backendUrl = process.env.EXPO_PUBLIC_API_URL;
-      if (!backendUrl) {
-        throw new Error('API configuration error. Please check your environment variables.');
-      }
-
-      const recipeData = selectedRecipeForFolder.prepared_recipe_data;
-      const originalRecipeData = selectedRecipeForFolder.original_recipe_data;
-      
-      // Use the original recipe data if available, otherwise use prepared data
-      const recipeToSave = originalRecipeData || recipeData;
-      
-      if (!recipeToSave?.id) {
-        throw new Error('Recipe data is missing required ID');
-      }
-      
-      const headers = {
-        'Authorization': `Bearer ${session.access_token}`,
-        'Content-Type': 'application/json',
-      };
-
-      // Save the recipe to the selected folder
-      const saveResponse = await fetch(`${backendUrl}/api/recipes/save-modified`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          originalRecipeId: recipeToSave.id,
-          userId: session.user.id,
-          modifiedRecipeData: recipeData,
-          appliedChanges: selectedRecipeForFolder.applied_changes || [],
-          folderId: folderId,
-        }),
-      });
-
-      if (!saveResponse.ok) {
-        const errorData = await saveResponse.json();
-        throw new Error(errorData.error || 'Failed to save recipe to folder');
-      }
-
-      // Track the save event
-      invalidateSaved(session.user.id);
-      track('recipe_saved', { 
-        recipe_id: recipeToSave.id.toString(),
-        from_mise: true
-      });
+      // The server saves this Prep version into the folder: as-is when nothing was changed,
+      // otherwise as the user's copy (updated in place on later saves, never duplicated).
+      const result = await commitRecipeEdit(
+        { source: { kind: 'mise', id: selectedRecipeForFolder.id }, folderId },
+        session.user.id,
+      );
+      if (result.needsFolder) throw new Error('Choose a folder to save this recipe.');
+      track('recipe_saved', { recipe_id: String(result.recipeId), from_mise: true });
 
       // Close modal and reset state
       setShowFolderPicker(false);
@@ -363,6 +330,26 @@ export default function MiseScreen() {
     };
 
     return (
+      // Swipe left to remove (the × still works too)
+      <ReanimatedSwipeable
+        friction={2}
+        rightThreshold={80}
+        overshootRight={false}
+        childrenContainerStyle={{ backgroundColor: COLORS.background }}
+        renderRightActions={() => (
+          <TouchableOpacity
+            style={styles.swipeRemoveAction}
+            onPress={() => handleDeleteRecipe(item.id)}
+            accessibilityLabel={`Remove ${displayTitle} from Prep`}
+          >
+            <Text style={styles.swipeRemoveText}>Remove</Text>
+          </TouchableOpacity>
+        )}
+        onSwipeableOpen={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          handleDeleteRecipe(item.id);
+        }}
+      >
       <TouchableOpacity
         style={[
           styles.card,
@@ -401,6 +388,7 @@ export default function MiseScreen() {
           <Text style={styles.deleteIcon}>×</Text>
         </TouchableOpacity>
       </TouchableOpacity>
+      </ReanimatedSwipeable>
     );
   }, [handleDeleteRecipe, router, handleRecipeLongPress]);
 
@@ -756,6 +744,18 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     fontSize: FONT.size.lg,
     textAlign: 'center',
+  } as TextStyle,
+  swipeRemoveAction: {
+    backgroundColor: COLORS.error,
+    justifyContent: 'center',
+    alignItems: 'center',
+    width: 96,
+  } as ViewStyle,
+  swipeRemoveText: {
+    color: '#FFFFFF',
+    fontFamily: 'Inter',
+    fontSize: 15,
+    fontWeight: '700',
   } as TextStyle,
   cardWithMinHeight: {
     minHeight: 64, // Allow dynamic height for multi-line titles but maintain minimum
