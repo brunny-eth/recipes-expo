@@ -12,7 +12,6 @@ import {
   ImageStyle,
   KeyboardAvoidingView,
   Platform,
-  LayoutAnimation,
 } from 'react-native';
 import { COLORS, SPACING, RADIUS, BORDER_WIDTH } from '@/constants/theme';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -45,7 +44,7 @@ import { invalidateGrocery, useGroceryList, usePantryInit } from '@/hooks/useGro
 import { countRows } from '@/lib/grocery';
 import FolderPickerModal from '@/components/FolderPickerModal';
 import { useQueryClient } from '@tanstack/react-query';
-import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import SwipeToRemoveRow from '@/components/SwipeToRemoveRow';
 import * as Haptics from 'expo-haptics';
 import { api } from '@/lib/api';
 import { commitRecipeEdit } from '@/lib/recipeCommit';
@@ -327,23 +326,9 @@ export default function MiseScreen() {
     };
 
     return (
-      // Swipe left to remove: past the threshold it removes on release (the × still works too)
-      <ReanimatedSwipeable
-        friction={1.5}
-        rightThreshold={90}
-        dragOffsetFromRightEdge={12}
-        childrenContainerStyle={{ backgroundColor: COLORS.background }}
-        renderRightActions={() => (
-          <View style={styles.swipeRemoveAction} accessibilityElementsHidden>
-            <Text style={styles.swipeRemoveText}>Remove</Text>
-          </View>
-        )}
-        onSwipeableWillOpen={() => {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          LayoutAnimation.configureNext(LayoutAnimation.create(200, 'easeInEaseOut', 'opacity'));
-          handleDeleteRecipe(item.id);
-        }}
-      >
+      // Swipe left to remove: the row slides off and the gap closes (the × does the same)
+      <SwipeToRemoveRow onRemove={() => handleDeleteRecipe(item.id)}>
+      {(remove) => (
       <TouchableOpacity
         style={[
           styles.card,
@@ -375,14 +360,15 @@ export default function MiseScreen() {
           style={styles.trashIcon}
           onPress={(e) => {
             e.stopPropagation();
-            handleDeleteRecipe(item.id);
+            remove();
           }}
           activeOpacity={0.7}
         >
           <Text style={styles.deleteIcon}>×</Text>
         </TouchableOpacity>
       </TouchableOpacity>
-      </ReanimatedSwipeable>
+      )}
+      </SwipeToRemoveRow>
     );
   }, [handleDeleteRecipe, router, handleRecipeLongPress]);
 
@@ -738,19 +724,6 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     fontSize: FONT.size.lg,
     textAlign: 'center',
-  } as TextStyle,
-  swipeRemoveAction: {
-    backgroundColor: COLORS.error,
-    justifyContent: 'center',
-    alignItems: 'flex-end',
-    paddingHorizontal: SPACING.lg,
-    width: '100%',
-  } as ViewStyle,
-  swipeRemoveText: {
-    color: '#FFFFFF',
-    fontFamily: 'Inter',
-    fontSize: 15,
-    fontWeight: '700',
   } as TextStyle,
   cardWithMinHeight: {
     minHeight: 64, // Allow dynamic height for multi-line titles but maintain minimum
