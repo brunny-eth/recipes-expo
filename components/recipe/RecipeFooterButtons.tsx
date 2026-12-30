@@ -28,6 +28,8 @@ type RecipeFooterButtonsProps = {
   isSavingChanges?: boolean; // New loading state for save changes
   isCookingNow?: boolean;
   entryPoint: string;
+  /** Sits on top of the tab bar, so it needs no room for the home indicator. */
+  aboveTabBar?: boolean;
   hasModifications?: boolean;
   isAlreadyInMise?: boolean;
   onOpenVariations?: () => void; // New prop for opening variations modal
@@ -48,6 +50,7 @@ const RecipeFooterButtons: React.FC<RecipeFooterButtonsProps> = ({
   isSavingChanges = false, // New loading state
   isCookingNow = false,
   entryPoint,
+  aboveTabBar = false,
   hasModifications = false,
   isAlreadyInMise = false,
   onOpenVariations,
@@ -248,7 +251,7 @@ const RecipeFooterButtons: React.FC<RecipeFooterButtonsProps> = ({
   if (entryPoint === 'mise') {
     return (
       <>
-        <View style={styles.footer}>
+        <View style={[styles.footer, aboveTabBar && styles.footerAboveTabBar]}>
           <View style={styles.centeredButtonContainer}>
             <TouchableOpacity
               style={[
@@ -273,7 +276,7 @@ const RecipeFooterButtons: React.FC<RecipeFooterButtonsProps> = ({
 
   return (
     <>
-      <View style={styles.footer}>
+      <View style={[styles.footer, aboveTabBar && styles.footerAboveTabBar]}>
         <View style={styles.buttonRow}>
           {/* Cook Now/Update Recipe Button */}
         <TouchableOpacity
@@ -388,6 +391,9 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
     borderTopWidth: 1,
     borderTopColor: '#000000',
+  } as ViewStyle,
+  footerAboveTabBar: {
+    paddingBottom: SPACING.md,
   } as ViewStyle,
   centeredButtonContainer: {
     alignItems: 'flex-start',

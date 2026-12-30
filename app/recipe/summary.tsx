@@ -95,6 +95,7 @@ import { getRecipe } from '@/hooks/useRecipe';
 import { SummaryEntryFields, loadMiseEntry, loadSavedEntry, miseEntryFields, savedEntryFields } from '@/lib/summaryEntry';
 import { invalidateMise, invalidateSaved } from '@/hooks/useSaved';
 import FolderPickerModal from '@/components/FolderPickerModal';
+import BottomTabBar from '@/components/BottomTabBar';
 import WorkingOverlay from '@/components/WorkingOverlay';
 import RecipeFooterButtons from '@/components/recipe/RecipeFooterButtons';
 import RecipeVariationsModal, { VariationType } from '@/components/RecipeVariationsModal';
@@ -1567,6 +1568,7 @@ export default function RecipeSummaryScreen() {
       failOffsetY={[-5, 5]}
     >
       <View style={[styles.container, { paddingTop: insets.top }]}>
+      <View style={{ flex: 1 }}>
       {/* Modals */}
       {substitutionModalVisible && selectedIngredientOriginalData && (
         <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} pointerEvents="box-none">
@@ -1880,6 +1882,7 @@ export default function RecipeSummaryScreen() {
         onOpenVariations={handleOpenVariations}
         recipeId={recipe?.id}
         recipeTitle={recipe?.title ?? undefined}
+        aboveTabBar
       />
 
       {/* One overlay for every long action (cook with changes, update in mise, save) */}
@@ -1905,6 +1908,8 @@ export default function RecipeSummaryScreen() {
             : undefined
         }
       />
+      </View>
+      <BottomTabBar />
       </View>
     </PanGestureHandler>
   );

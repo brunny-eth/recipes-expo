@@ -50,6 +50,7 @@ import {
 } from '@/hooks/useSaved';
 import ScreenHeader from '@/components/ScreenHeader';
 import FolderPickerModal from '@/components/FolderPickerModal';
+import BottomTabBar from '@/components/BottomTabBar';
 import ConfirmationModal from '@/components/ConfirmationModal';
 
 export default function SavedFolderDetailScreen() {
@@ -818,6 +819,7 @@ export default function SavedFolderDetailScreen() {
       failOffsetY={[-5, 5]}
     >
       <Pressable style={[styles.container, { paddingTop: insets.top }]} onPress={isRenaming ? cancelRenaming : undefined}>
+      <View style={{ flex: 1 }}>
       {/* Custom Header */}
       <View style={styles.header}>
         {isRenaming ? (
@@ -977,6 +979,9 @@ export default function SavedFolderDetailScreen() {
         onCancel={() => setShowDeleteFolderModal(false)}
         destructive={true}
       />
+      </View>
+      {/* In select mode the bulk actions bar takes the tab bar's place */}
+      {!isSelectionMode && <BottomTabBar />}
       </Pressable>
     </PanGestureHandler>
   );
