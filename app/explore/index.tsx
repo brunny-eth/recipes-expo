@@ -12,6 +12,14 @@ import { CombinedParsedRecipe as ParsedRecipe } from '@/common/types';
 import { useAnalytics } from '@/utils/analytics';
 import { api, isApiError } from '@/lib/api';
 import { normalizeAppError } from '@/utils/normalizeAppError';
+import * as Haptics from 'expo-haptics';
+import ActionMenu from '@/components/ActionMenu';
+import FolderPickerModal from '@/components/FolderPickerModal';
+import { useAuth } from '@/context/AuthContext';
+import { useSuccessModal } from '@/context/SuccessModalContext';
+import { useHandleError } from '@/hooks/useHandleError';
+import { invalidateMise, invalidateSaved } from '@/hooks/useSaved';
+import { saveRecipe } from '@/lib/savedRecipes';
 
 // Server returns an array of recipe_data objects with `id` merged in.
 const exploreRecipesSchema = {
@@ -96,6 +104,76 @@ export default function ExploreScreen() {
     router.push({ pathname: '/recipe/summary', params: { recipeId: recipe.id?.toString(), entryPoint: 'library' } });
   }, [router, track]);
 
+  // Long-press a recipe: add it to Prep or save it to a folder without opening it
+  const { session } = useAuth();
+  const userId = session?.user?.id ?? null;
+  const { showSuccess } = useSuccessModal();
+  const handleError = useHandleError();
+  const [menuRecipe, setMenuRecipe] = useState<ParsedRecipe | null>(null);
+  const [folderPickRecipe, setFolderPickRecipe] = useState<ParsedRecipe | null>(null);
+  const [isSavingToFolder, setIsSavingToFolder] = useState(false);
+
+  const handleLongPress = useCallback((recipe: ParsedRecipe) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setMenuRecipe(recipe);
+  }, []);
+
+  const handleMenuAddToPrep = useCallback(async () => {
+    const recipe = menuRecipe;
+    if (!recipe?.id) return;
+    if (!userId) return router.push('/login');
+    try {
+      await api('/api/mise/save-recipe', {
+        method: 'POST',
+        body: {
+          userId,
+          originalRecipeId: recipe.id,
+          preparedRecipeData: recipe,
+          appliedChanges: {},
+          finalYield: recipe.recipeYield ?? null,
+          titleOverride: null,
+        },
+      });
+      showSuccess('Added to Prep', `${recipe.title} is ready to cook.`, 1800);
+    } catch (err) {
+      if (!(isApiError(err) && err.status === 409)) {
+        handleError('Could not add to Prep', err);
+        return;
+      }
+      showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
+    } finally {
+      invalidateMise(userId);
+    }
+    router.push('/tabs/mise');
+  }, [menuRecipe, userId, router, showSuccess, handleError]);
+
+  const handleMenuSaveToFolder = useCallback(() => {
+    if (!menuRecipe) return;
+    if (!userId) return router.push('/login');
+    const recipe = menuRecipe;
+    // Let the menu fade out before the folder picker opens
+    setTimeout(() => setFolderPickRecipe(recipe), 250);
+  }, [menuRecipe, userId, router]);
+
+  const handleFolderSelected = useCallback(async (folderId: number) => {
+    const recipe = folderPickRecipe;
+    if (!recipe?.id) return;
+    setIsSavingToFolder(true);
+    try {
+      const result = await saveRecipe(recipe.id, folderId);
+      if (!result.success && !result.alreadySaved) throw new Error("We couldn't save this recipe. Please try again.");
+      invalidateSaved(userId);
+      try { await track('recipe_saved', { recipe_id: String(recipe.id) }); } catch {}
+      setFolderPickRecipe(null);
+      // Go to the folder it was saved in
+      router.push({ pathname: '/saved/folder-detail' as any, params: { folderId: String(folderId) } });
+    } catch (err) {
+      handleError('Save Failed', err);
+    } finally {
+      setIsSavingToFolder(false);
+    }
+  }, [folderPickRecipe, userId, router, track, handleError]);
+
   const handleSwipe = useCallback((event: any) => {
     const { translationX, state } = event.nativeEvent;
     if (state === State.END && translationX < -50) { // Swipe left threshold
@@ -108,7 +186,12 @@ export default function ExploreScreen() {
     const imageUrl = item.image || item.thumbnailUrl;
     const hasImageError = imageErrors[String(item.id)];
     return (
-      <TouchableOpacity style={styles.exploreCard} onPress={() => navigateToRecipe(item)}>
+      <TouchableOpacity
+        style={styles.exploreCard}
+        onPress={() => navigateToRecipe(item)}
+        onLongPress={() => handleLongPress(item)}
+        delayLongPress={350}
+      >
         <View style={styles.imageContainer}>
           {imageUrl && !hasImageError ? (
             <FastImage source={{ uri: imageUrl }} style={styles.exploreCardImage} onError={() => handleImageError(item.id || 0)} />
@@ -119,7 +202,7 @@ export default function ExploreScreen() {
         </View>
       </TouchableOpacity>
     );
-  }, [navigateToRecipe, handleImageError, imageErrors]);
+  }, [navigateToRecipe, handleLongPress, handleImageError, imageErrors]);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -165,6 +248,21 @@ export default function ExploreScreen() {
         </View>
         </View>
       </PanGestureHandler>
+      <ActionMenu
+        visible={!!menuRecipe}
+        title={menuRecipe?.title ?? undefined}
+        onClose={() => setMenuRecipe(null)}
+        actions={[
+          { label: 'Add to Prep & Cook', onPress: handleMenuAddToPrep },
+          { label: 'Save to folder', onPress: handleMenuSaveToFolder },
+        ]}
+      />
+      <FolderPickerModal
+        visible={!!folderPickRecipe}
+        onClose={() => setFolderPickRecipe(null)}
+        onSelectFolder={handleFolderSelected}
+        isLoading={isSavingToFolder}
+      />
     </View>
   );
 }

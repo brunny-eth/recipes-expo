@@ -408,6 +408,8 @@ export default function SavedFolderDetailScreen() {
         invalidateSaved(userId);
         setIsSelectionMode(false);
         setSelectedRecipes(new Set());
+        // Follow the recipes to the folder they went to
+        router.replace({ pathname: '/saved/folder-detail' as any, params: { folderId: String(targetFolderId) } });
       } else {
         setError('Failed to move recipes. Please try again.');
       }
@@ -417,7 +419,7 @@ export default function SavedFolderDetailScreen() {
     } finally {
       setIsMovingRecipes(false);
     }
-  }, [selectedRecipes, folderId, removeFromList, userId]);
+  }, [selectedRecipes, folderId, removeFromList, userId, router]);
 
   const confirmBulkRemoveSelectedRecipes = useCallback(async () => {
     if (selectedRecipes.size === 0) {
@@ -526,8 +528,9 @@ export default function SavedFolderDetailScreen() {
     const { added, duplicates } = await addToPrep([menuRecipe]);
     if (added) showSuccess('Added to Prep', `${title} is ready to cook.`, 1800);
     else if (duplicates) showSuccess('Already in Prep', 'This recipe was already added here.', 2500, 'info');
-    else setError('Could not add it to Prep. Please try again.');
-  }, [menuRecipe, menuTitle, addToPrep, showSuccess]);
+    else return setError('Could not add it to Prep. Please try again.');
+    router.push('/tabs/mise');
+  }, [menuRecipe, menuTitle, addToPrep, showSuccess, router]);
   const handleMenuMove = useCallback(() => {
     if (!menuRecipe) return;
     setSelectedRecipes(new Set([menuRecipe.base_recipe_id]));
